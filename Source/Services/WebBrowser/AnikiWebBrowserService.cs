@@ -2407,7 +2407,24 @@ namespace AnikiHelper.Services.WebBrowser
         /// <summary>True while the browser is open on YouTube's TV app.</summary>
         public bool IsShowingYouTubeTv
         {
-            get { return IsOpen && youTubeTvSession; }
+            get
+            {
+                var host = windowHost;
+                if (host == null || !youTubeTvSession)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    // Asked from the cast receiver's network thread.
+                    return host.CheckAccess() ? host.IsVisible : (bool)host.Dispatcher.Invoke(new Func<bool>(() => host.IsVisible));
+                }
+                catch
+                {
+                    return false;
+                }
+            }
         }
 
         private static bool IsYouTubeTvAddress(string address)
