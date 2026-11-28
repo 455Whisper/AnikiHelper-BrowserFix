@@ -1136,6 +1136,8 @@ namespace AnikiHelper.Services.WebBrowser
                 ControllerCompatibilityScript);
             await expectedView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                 UserActivityScript);
+            await expectedView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                YouTubeTvQualityScript);
 
             if (!IsCurrentSession(generation, expectedHost, expectedView))
             {
@@ -2403,12 +2405,41 @@ namespace AnikiHelper.Services.WebBrowser
 
         // YouTube's TV app (youtube.com/tv, used for casting from the phone) only loads for TV
         // browsers, so while it's open the browser identifies itself as a smart TV.
-        // Xbox One identity: YouTube's TV app offers 1080p60 and up for it (the Samsung TV one was capped at 720p).
-        private const string TvUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Xbox; Xbox One) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/48.0.2564.82 Safari/537.36 Edge/14.14393";
+        // Modern Samsung TV (Cobalt) identity: reported to unlock every resolution in YouTube's TV app.
+        private const string TvUserAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) Cobalt/24.lts.10.1032622-gold, PONTUSM_TV_PONTUSM_2024/1120.6 (Samsung, QA65LS03DAWXXY, Wired)";
 
         // YouTube's TV app also caps quality by the page height it sees. Zooming the page out makes
         // it see a 4K-sized screen (its layout scales, so it looks the same), unlocking 1440p/2160p.
         private const double TvZoom = 0.5;
+
+        // YouTube's TV app asks the browser whether it can play each resolution using TV-style
+        // checks (codec strings with width/height/framerate added). A desktop engine answers "no"
+        // to those extras, so the app settles on 720p. On youtube.com/tv only: strip the extras
+        // before asking, and report a 4K screen.
+        private const string YouTubeTvQualityScript = @"(function () {
+  try {
+    if (!/youtube\.com$/i.test(location.hostname) || !/^\/tv/i.test(location.pathname)) { return; }
+    var clean = function (type) {
+      return String(type || '').split(';').filter(function (p) {
+        return !/^\s*(width|height|framerate|bitrate|eotf|channels|cryptoblockformat|decode-to-texture)\s*=/i.test(p);
+      }).join(';');
+    };
+    if (window.MediaSource && MediaSource.isTypeSupported) {
+      var orig = MediaSource.isTypeSupported.bind(MediaSource);
+      MediaSource.isTypeSupported = function (type) {
+        var t = String(type || '');
+        var h = /height\s*=\s*(\d+)/i.exec(t);
+        if (h && parseInt(h[1], 10) > 2160) { return false; }
+        return orig(clean(t));
+      };
+    }
+    var proto = HTMLMediaElement.prototype, origCan = proto.canPlayType;
+    proto.canPlayType = function (type) { return origCan.call(this, clean(type)); };
+    var def = function (o, k, v) { try { Object.defineProperty(o, k, { get: function () { return v; }, configurable: true }); } catch (e) {} };
+    def(screen, 'width', 3840); def(screen, 'height', 2160);
+    def(screen, 'availWidth', 3840); def(screen, 'availHeight', 2160);
+  } catch (e) {}
+})();";
 
         private void ApplyTvZoom(bool tv)
         {
