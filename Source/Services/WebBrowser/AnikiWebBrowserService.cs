@@ -2398,8 +2398,74 @@ namespace AnikiHelper.Services.WebBrowser
             }
         }
 
+        // YouTube's TV app (youtube.com/tv, used for casting from the phone) only loads for TV
+        // browsers, so while it's open the browser identifies itself as a smart TV.
+        private const string TvUserAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.0 TV Safari/537.36";
+        private string defaultUserAgent;
+        private bool youTubeTvSession;
+
+        /// <summary>True while the browser is open on YouTube's TV app.</summary>
+        public bool IsShowingYouTubeTv
+        {
+            get { return IsOpen && youTubeTvSession; }
+        }
+
+        private static bool IsYouTubeTvAddress(string address)
+        {
+            Uri uri;
+            return Uri.TryCreate(address ?? string.Empty, UriKind.Absolute, out uri) &&
+                   uri.Host.EndsWith("youtube.com", StringComparison.OrdinalIgnoreCase) &&
+                   (uri.AbsolutePath.Equals("/tv", StringComparison.OrdinalIgnoreCase) || uri.AbsolutePath.StartsWith("/tv/", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsGoogleOrYouTube(string address)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(address ?? string.Empty, UriKind.Absolute, out uri))
+            {
+                return false;
+            }
+
+            var host = uri.Host.ToLowerInvariant();
+            return host.EndsWith("youtube.com") || host.EndsWith("google.com") || host.EndsWith("googlevideo.com") || host.EndsWith("ytimg.com");
+        }
+
+        /// <returns>True when the navigation was restarted with the other user agent.</returns>
+        private bool ApplyTvUserAgent(CoreWebView2 core, CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (core == null)
+            {
+                return false;
+            }
+
+            if (defaultUserAgent == null)
+            {
+                defaultUserAgent = core.Settings.UserAgent;
+            }
+
+            var wantTv = IsYouTubeTvAddress(e.Uri) || (youTubeTvSession && IsGoogleOrYouTube(e.Uri));
+            youTubeTvSession = wantTv;
+            var isTv = core.Settings.UserAgent == TvUserAgent;
+            if (wantTv == isTv)
+            {
+                return false;
+            }
+
+            // The new user agent applies from the next navigation, so restart this one.
+            core.Settings.UserAgent = wantTv ? TvUserAgent : defaultUserAgent;
+            e.Cancel = true;
+            var target = e.Uri;
+            windowHost?.Dispatcher.BeginInvoke(new Action(() => { try { core.Navigate(target); } catch { } }));
+            return true;
+        }
+
         private void Core_NavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
+            if (ApplyTvUserAgent(sender as CoreWebView2, e))
+            {
+                return;
+            }
+
             if (IsAllowedAddress(e.Uri) || IsAllowedInternalAddress(e.Uri))
             {
                 if (viewMode == AnikiWebBrowserViewMode.Web)

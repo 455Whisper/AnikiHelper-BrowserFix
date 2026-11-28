@@ -262,6 +262,7 @@ namespace AnikiHelper
         private readonly AnikiWindowManager anikiWindowManager;
         private readonly InGameOverlayService inGameOverlayService;
         private readonly AnikiWebBrowserService webBrowserService;
+        private global::AnikiHelper.Services.WebBrowser.YouTubeCastReceiver youTubeCastReceiver;
         private readonly AnikiSpotifyPanelService spotifyPanelService;
         private readonly Services.Spotify.ScreenSaverNowPlaying screenSaverNowPlaying;
         private readonly AnikiVisualizerService visualizerService;
@@ -8572,6 +8573,24 @@ namespace AnikiHelper
                 () => inGameOverlayService?.OpenVirtualKeyboardForWebBrowser(),
                 () => Settings?.WebBrowserFavorites?.Select(x => x?.Clone()).Where(x => x != null).ToList(),
                 Path.Combine(GetPluginUserDataPath(), "WebBrowser", "WebView2Profile"));
+            // Phone "Cast to TV" from the YouTube app: Playnite appears in the cast list and opens
+            // YouTube's TV app in the browser when chosen.
+            try
+            {
+                youTubeCastReceiver = new global::AnikiHelper.Services.WebBrowser.YouTubeCastReceiver(
+                    logger,
+                    "Playnite",
+                    Path.Combine(GetPluginUserDataPath(), "WebBrowser"),
+                    url => System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() => OpenWebBrowser(url, "YouTube"))),
+                    () => System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() => { if (webBrowserService?.IsShowingYouTubeTv == true) { CloseWebBrowser(); } })),
+                    () => webBrowserService?.IsShowingYouTubeTv == true);
+                youTubeCastReceiver.Start();
+            }
+            catch (Exception ex)
+            {
+                logger.Warn(ex, "[AnikiHelper][YouTubeCast] Cast receiver failed to start.");
+            }
+
             webBrowserService.OpenStateChanged += isOpen =>
             {
                 if (Settings != null)
@@ -23419,6 +23438,7 @@ namespace AnikiHelper
             UnhookPlayniteControllerPreProcessGuard();
             UnhookApplicationAudioFocusEvents();
             global::AnikiHelper.AnikiLog.Debug(logger, "AnikiHelper shutdown: start");
+            try { youTubeCastReceiver?.Dispose(); } catch { }
 
             try
             {

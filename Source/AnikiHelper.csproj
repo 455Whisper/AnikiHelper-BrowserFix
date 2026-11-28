@@ -146,6 +146,7 @@
     <Compile Include="Services\WebBrowser\AnikiWebFavorite.cs" />
     <Compile Include="Services\WebBrowser\AnikiWebBrowserHomeView.cs" />
     <Compile Include="Services\WebBrowser\AnikiWebBrowserService.cs" />
+    <Compile Include="Services\WebBrowser\YouTubeCastReceiver.cs" />
     <Compile Include="Services\Spotify\SpotifyApiClient.cs" />
     <Compile Include="Services\Spotify\LocalMediaWatcher.cs" />
     <Compile Include="Services\Spotify\AnikiSpotifyPanelService.cs" />
