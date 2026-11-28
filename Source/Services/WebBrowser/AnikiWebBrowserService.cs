@@ -3684,6 +3684,17 @@ namespace AnikiHelper.Services.WebBrowser
         }
 
         private readonly Dictionary<string, string> extensionDirectories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        private void SaveExtensionMap()
+        {
+            try
+            {
+                File.WriteAllLines(
+                    Path.Combine(GetCustomExtensionsFolder(), "installed_extensions.txt"),
+                    extensionDirectories.Select(kv => kv.Key + "|" + kv.Value));
+            }
+            catch { }
+        }
         private AnikiExtensionsOverlay extensionsOverlay;
         private DateTime lastOverlayMoveUtc = DateTime.MinValue;
         private FocusNavigationDirection lastOverlayMoveDirection;
@@ -3763,6 +3774,7 @@ namespace AnikiHelper.Services.WebBrowser
                 var unpacked = await ChromeWebStoreInstaller.DownloadAndUnpackAsync(id, folder, CoreWebView2Environment.GetAvailableBrowserVersionString());
                 var extension = await core.Profile.AddBrowserExtensionAsync(unpacked);
                 extensionDirectories[extension.Id] = unpacked;
+                SaveExtensionMap();
                 logger.Info("[AnikiHelper][WebBrowser][Extensions] Installed from the Chrome Web Store: " + extension.Name + " (" + unpacked + ")");
                 storeBarText.Text = "\u2713  Added \u201C" + extension.Name + "\u201D  \u2022  D-pad right for Extensions";
             }
@@ -3798,6 +3810,7 @@ namespace AnikiHelper.Services.WebBrowser
                 if (extensionDirectories.TryGetValue(id, out dir))
                 {
                     extensionDirectories.Remove(id);
+                    SaveExtensionMap();
                     var folder = Path.GetFullPath(GetCustomExtensionsFolder()) + Path.DirectorySeparatorChar;
                     if (Path.GetFullPath(dir).StartsWith(folder, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
                     {
@@ -3955,13 +3968,47 @@ namespace AnikiHelper.Services.WebBrowser
                 report.AppendLine("Extensions folder: " + folder);
                 report.AppendLine("WebView2 runtime: " + CoreWebView2Environment.GetAvailableBrowserVersionString());
 
+                // Keep extensions that are already installed from the same folder. Removing and
+                // re-adding them on every start made each one run its "just installed" step and
+                // open its welcome page over Playnite.
+                var mapFile = Path.Combine(folder, "installed_extensions.txt");
+                var known = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    if (File.Exists(mapFile))
+                    {
+                        foreach (var line in File.ReadAllLines(mapFile))
+                        {
+                            var parts = line.Split('|');
+                            if (parts.Length == 2)
+                            {
+                                known[parts[0]] = parts[1];
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                var dirs = Directory.GetDirectories(folder);
+                var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var installed = await core.Profile.GetBrowserExtensionsAsync();
                 foreach (var ext in installed)
                 {
+                    string knownDir;
+                    if (known.TryGetValue(ext.Id, out knownDir) &&
+                        dirs.Any(d => string.Equals(d, knownDir, StringComparison.OrdinalIgnoreCase)) &&
+                        File.Exists(Path.Combine(knownDir, "manifest.json")))
+                    {
+                        kept.Add(knownDir);
+                        extensionDirectories[ext.Id] = knownDir;
+                        report.AppendLine("KEPT: " + ext.Name + " | id " + ext.Id + " | " + knownDir);
+                        logger.Info("[AnikiHelper][WebBrowser][Extensions] Loaded: " + ext.Name + " (" + knownDir + ")");
+                        continue;
+                    }
+
                     try { await ext.RemoveAsync(); } catch { }
                 }
 
-                var dirs = Directory.GetDirectories(folder);
                 if (dirs.Length == 0)
                 {
                     report.AppendLine("No extension folders found.");
@@ -3969,6 +4016,11 @@ namespace AnikiHelper.Services.WebBrowser
 
                 foreach (var dir in dirs)
                 {
+                    if (kept.Contains(dir))
+                    {
+                        continue;
+                    }
+
                     if (!File.Exists(Path.Combine(dir, "manifest.json")))
                     {
                         report.AppendLine("SKIPPED (no manifest.json directly inside): " + dir);
@@ -3994,6 +4046,17 @@ namespace AnikiHelper.Services.WebBrowser
                 report.AppendLine("ERROR: " + ex.GetType().Name + ": " + ex.Message);
                 logger.Warn(ex, "[AnikiHelper][WebBrowser][Extensions] Extension loading failed.");
             }
+
+            try
+            {
+                if (folder != null)
+                {
+                    File.WriteAllLines(
+                        Path.Combine(folder, "installed_extensions.txt"),
+                        extensionDirectories.Select(kv => kv.Key + "|" + kv.Value));
+                }
+            }
+            catch { }
 
             try
             {
