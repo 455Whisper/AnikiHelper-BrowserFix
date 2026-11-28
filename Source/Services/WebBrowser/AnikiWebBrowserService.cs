@@ -2403,7 +2403,32 @@ namespace AnikiHelper.Services.WebBrowser
 
         // YouTube's TV app (youtube.com/tv, used for casting from the phone) only loads for TV
         // browsers, so while it's open the browser identifies itself as a smart TV.
-        private const string TvUserAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.0 TV Safari/537.36";
+        // Xbox One identity: YouTube's TV app offers 1080p60 and up for it (the Samsung TV one was capped at 720p).
+        private const string TvUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Xbox; Xbox One) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/48.0.2564.82 Safari/537.36 Edge/14.14393";
+
+        // YouTube's TV app also caps quality by the page height it sees. Zooming the page out makes
+        // it see a 4K-sized screen (its layout scales, so it looks the same), unlocking 1440p/2160p.
+        private const double TvZoom = 0.5;
+
+        private void ApplyTvZoom(bool tv)
+        {
+            try
+            {
+                var view = webView;
+                if (view != null)
+                {
+                    var want = tv ? TvZoom : 1.0;
+                    if (Math.Abs(view.ZoomFactor - want) > 0.001)
+                    {
+                        view.ZoomFactor = want;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog("[AnikiHelper][WebBrowser] Zoom change failed: " + ex.Message);
+            }
+        }
         private string defaultUserAgent;
         private bool youTubeTvSession;
 
@@ -2465,6 +2490,7 @@ namespace AnikiHelper.Services.WebBrowser
                 youTubeTvSession = tv;
                 youTubeTvLoaded = false;
                 core.Settings.UserAgent = tv ? TvUserAgent : defaultUserAgent;
+                ApplyTvZoom(tv);
             }
             catch (Exception ex)
             {
@@ -2526,6 +2552,7 @@ namespace AnikiHelper.Services.WebBrowser
 
             // The new user agent applies from the next navigation, so restart this one.
             core.Settings.UserAgent = wantTv ? TvUserAgent : defaultUserAgent;
+            ApplyTvZoom(wantTv);
             e.Cancel = true;
             var target = e.Uri;
             windowHost?.Dispatcher.BeginInvoke(new Action(() => { try { core.Navigate(target); } catch { } }));
@@ -2560,6 +2587,8 @@ namespace AnikiHelper.Services.WebBrowser
             {
                 youTubeTvLoaded = true;
             }
+
+            ApplyTvZoom(youTubeTvSession);
 
             UpdateStoreBarCore();
             BoostBrowserProcessPriority();
