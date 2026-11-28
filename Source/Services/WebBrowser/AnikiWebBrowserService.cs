@@ -1946,6 +1946,9 @@ namespace AnikiHelper.Services.WebBrowser
             try
             {
                 pendingAddress = address;
+                // Pick the TV or normal identity before navigating, so YouTube's TV app loads on
+                // the first try (switching mid-navigation was unreliable on a cold browser).
+                SetUserAgentFor(core, address);
                 core.Navigate(address);
                 SetFooterStatus(Loc("WebBrowser_Loading", "Loading…"));
                 DebugLog("[AnikiHelper][WebBrowser] Navigate: " + address);
@@ -2447,6 +2450,59 @@ namespace AnikiHelper.Services.WebBrowser
             return host.EndsWith("youtube.com") || host.EndsWith("google.com") || host.EndsWith("googlevideo.com") || host.EndsWith("ytimg.com");
         }
 
+        private bool youTubeTvLoaded;
+
+        private void SetUserAgentFor(CoreWebView2 core, string address)
+        {
+            try
+            {
+                if (defaultUserAgent == null)
+                {
+                    defaultUserAgent = core.Settings.UserAgent;
+                }
+
+                var tv = IsYouTubeTvAddress(address);
+                youTubeTvSession = tv;
+                youTubeTvLoaded = false;
+                core.Settings.UserAgent = tv ? TvUserAgent : defaultUserAgent;
+            }
+            catch (Exception ex)
+            {
+                DebugLog("[AnikiHelper][WebBrowser] User agent switch failed: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// While YouTube's TV app is open: its "exit" (Back on its home screen) reloads the cast
+        /// launch page or leaves YouTube, which used to bounce straight back into YouTube. Close
+        /// the browser instead.
+        /// </summary>
+        private bool HandleYouTubeTvExit(CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (!youTubeTvSession || !youTubeTvLoaded)
+            {
+                return false;
+            }
+
+            var uri = e.Uri ?? string.Empty;
+            var relaunch = IsYouTubeTvAddress(uri) &&
+                           (uri.IndexOf("pairingCode=", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            uri.IndexOf("dialLaunch=", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            uri.IndexOf("additionalDataUrl=", StringComparison.OrdinalIgnoreCase) >= 0);
+            var leaving = !IsGoogleOrYouTube(uri);
+            if (!relaunch && !leaving)
+            {
+                return false;
+            }
+
+            e.Cancel = true;
+            DebugLog("[AnikiHelper][WebBrowser] YouTube TV exit -> closing browser (" + (relaunch ? "relaunch" : "left YouTube") + ").");
+            youTubeTvSession = false;
+            youTubeTvLoaded = false;
+            windowHost?.Dispatcher.BeginInvoke(new Action(CloseCore));
+            return true;
+        }
+
         /// <returns>True when the navigation was restarted with the other user agent.</returns>
         private bool ApplyTvUserAgent(CoreWebView2 core, CoreWebView2NavigationStartingEventArgs e)
         {
@@ -2478,7 +2534,7 @@ namespace AnikiHelper.Services.WebBrowser
 
         private void Core_NavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
-            if (ApplyTvUserAgent(sender as CoreWebView2, e))
+            if (HandleYouTubeTvExit(e) || ApplyTvUserAgent(sender as CoreWebView2, e))
             {
                 return;
             }
@@ -2500,6 +2556,11 @@ namespace AnikiHelper.Services.WebBrowser
 
         private void Core_NavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            if (youTubeTvSession && e.IsSuccess)
+            {
+                youTubeTvLoaded = true;
+            }
+
             UpdateStoreBarCore();
             BoostBrowserProcessPriority();
             if (viewMode != AnikiWebBrowserViewMode.Web)
@@ -2552,6 +2613,14 @@ namespace AnikiHelper.Services.WebBrowser
         private void Core_NewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
+            logger?.Info("[AnikiHelper][WebBrowser] New window requested: " + (e.Uri ?? string.Empty) + " (user initiated: " + e.IsUserInitiated + ")");
+
+            // Pop-ups that open by themselves (extension welcome pages, ads, YouTube TV extras)
+            // no longer replace the page you're on; only ones you clicked do.
+            if (!e.IsUserInitiated || youTubeTvSession)
+            {
+                return;
+            }
 
             if (IsAllowedAddress(e.Uri))
             {
