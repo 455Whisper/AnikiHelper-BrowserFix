@@ -2441,6 +2441,49 @@ namespace AnikiHelper.Services.WebBrowser
   } catch (e) {}
 })();";
 
+        private const string YouTubeTvDiagnosticsScript = @"(function () {
+  var r = {};
+  try {
+    r.ua = navigator.userAgent;
+    r.inner = innerWidth + 'x' + innerHeight;
+    r.outer = outerWidth + 'x' + outerHeight;
+    r.screen = screen.width + 'x' + screen.height;
+    r.dpr = devicePixelRatio;
+    r.patched = String(MediaSource.isTypeSupported).indexOf('orig') >= 0;
+    var t = {
+      vp9: 'video/webm; codecs=""vp9""',
+      vp9_4k60: 'video/webm; codecs=""vp9""; width=3840; height=2160; framerate=60',
+      vp9p2: 'video/webm; codecs=""vp09.02.51.10.01.09.16.09.00""',
+      av1: 'video/mp4; codecs=""av01.0.12M.08""',
+      h264_1080: 'video/mp4; codecs=""avc1.640028""; width=1920; height=1080; framerate=60'
+    };
+    r.mse = {};
+    for (var k in t) { try { r.mse[k] = MediaSource.isTypeSupported(t[k]); } catch (e) { r.mse[k] = 'err'; } }
+    try { r.client = (window.ytcfg && ytcfg.get) ? (ytcfg.get('INNERTUBE_CLIENT_NAME') + ' ' + ytcfg.get('INNERTUBE_CLIENT_VERSION')) : 'no ytcfg'; } catch (e) { r.client = 'err'; }
+  } catch (e) { r.error = String(e); }
+  return JSON.stringify(r);
+})()";
+
+        private async void LogYouTubeTvDiagnostics(CoreWebView2 core)
+        {
+            if (core == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(4000);
+                var result = await core.ExecuteScriptAsync(YouTubeTvDiagnosticsScript);
+                var zoom = webView != null ? webView.ZoomFactor : -1;
+                logger?.Info("[AnikiHelper][YouTubeCast][Diag] zoom=" + zoom + " " + result);
+            }
+            catch (Exception ex)
+            {
+                logger?.Info("[AnikiHelper][YouTubeCast][Diag] failed: " + ex.Message);
+            }
+        }
+
         private void ApplyTvZoom(bool tv)
         {
             try
@@ -2620,6 +2663,10 @@ namespace AnikiHelper.Services.WebBrowser
             }
 
             ApplyTvZoom(youTubeTvSession);
+            if (youTubeTvSession && e.IsSuccess)
+            {
+                LogYouTubeTvDiagnostics(sender as CoreWebView2);
+            }
 
             UpdateStoreBarCore();
             BoostBrowserProcessPriority();
