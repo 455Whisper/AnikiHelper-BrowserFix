@@ -1867,6 +1867,7 @@ namespace AnikiHelper.Services.WebBrowser
             core.Settings.AreHostObjectsAllowed = false;
 
             core.NavigationStarting += Core_NavigationStarting;
+            StartStrayWindowGuard(core);
             core.NavigationCompleted += Core_NavigationCompleted;
             core.SourceChanged += Core_SourceChanged;
             core.DocumentTitleChanged += Core_DocumentTitleChanged;
@@ -2751,6 +2752,95 @@ namespace AnikiHelper.Services.WebBrowser
             e.Cancel = true;
             SetFooterStatus(Loc("WebBrowser_DownloadBlocked", "Downloads are disabled"));
             global::AnikiHelper.AnikiLog.Debug(logger, "[AnikiHelper][WebBrowser] Download blocked.");
+        }
+
+        // ======================= stray browser windows =======================
+        // Extensions can open their own pages (welcome/"just installed" pages, settings) as
+        // separate top-level windows of the browser engine, which then sit untitled over Playnite.
+        // The browser itself draws inside Playnite and never owns a visible top-level window, so
+        // any visible engine window is closed.
+
+        private DispatcherTimer strayWindowTimer;
+        private uint strayWindowProcessId;
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder name, int max);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder text, int max);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        private void StartStrayWindowGuard(CoreWebView2 core)
+        {
+            try
+            {
+                strayWindowProcessId = core.BrowserProcessId;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (strayWindowTimer == null)
+            {
+                strayWindowTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+                strayWindowTimer.Tick += (s, e) => CloseStrayBrowserWindows();
+            }
+
+            strayWindowTimer.Start();
+        }
+
+        private void CloseStrayBrowserWindows()
+        {
+            if (windowHost == null || strayWindowProcessId == 0)
+            {
+                strayWindowTimer?.Stop();
+                return;
+            }
+
+            try
+            {
+                var pid = strayWindowProcessId;
+                EnumWindows((hWnd, l) =>
+                {
+                    uint owner;
+                    GetWindowThreadProcessId(hWnd, out owner);
+                    if (owner != pid || !IsWindowVisible(hWnd))
+                    {
+                        return true;
+                    }
+
+                    var cls = new System.Text.StringBuilder(128);
+                    GetClassNameW(hWnd, cls, cls.Capacity);
+                    if (!cls.ToString().StartsWith("Chrome_WidgetWin", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    var title = new System.Text.StringBuilder(256);
+                    GetWindowTextW(hWnd, title, title.Capacity);
+                    logger?.Info("[AnikiHelper][WebBrowser] Closed stray browser window '" + title + "' (" + cls + ").");
+                    PostMessageW(hWnd, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch (Exception ex)
+            {
+                DebugLog("[AnikiHelper][WebBrowser] Stray window check failed: " + ex.Message);
+            }
         }
 
         private void Core_ProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
