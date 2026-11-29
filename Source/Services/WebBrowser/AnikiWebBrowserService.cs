@@ -2851,14 +2851,52 @@ namespace AnikiHelper.Services.WebBrowser
             return ids;
         }
 
+        private bool strayGuardDisabled;
+        private DateTime lastStrayCloseUtc = DateTime.MinValue;
+
         private void CloseStrayBrowserWindows()
         {
+            // Only while the browser is open (this check was lost in 8e8477f).
+            if (strayGuardDisabled || windowHost == null || strayWindowProcessId == 0)
+            {
+                strayWindowTimer?.Stop();
+                return;
+            }
+
             try
             {
                 var ids = GetEngineProcessIds();
                 if (ids.Count == 0)
                 {
                     return;
+                }
+
+                // Never close the page's own window. While loading, its title is the site's
+                // address (e.g. "atlantic.bz"), then the page title.
+                var protectedTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    var docTitle = webView?.CoreWebView2?.DocumentTitle;
+                    if (!string.IsNullOrWhiteSpace(docTitle))
+                    {
+                        protectedTitles.Add(docTitle.Trim());
+                    }
+
+                    var address = SafeGetCurrentAddress();
+                    if (!string.IsNullOrWhiteSpace(address))
+                    {
+                        protectedTitles.Add(address.Trim());
+                        Uri uri;
+                        if (Uri.TryCreate(address, UriKind.Absolute, out uri) && !string.IsNullOrEmpty(uri.Host))
+                        {
+                            protectedTitles.Add(uri.Host);
+                            protectedTitles.Add(uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host.Substring(4) : "www." + uri.Host);
+                            protectedTitles.Add(uri.GetLeftPart(UriPartial.Path).TrimEnd('/'));
+                        }
+                    }
+                }
+                catch
+                {
                 }
 
                 EnumWindows((hWnd, l) =>
@@ -2879,7 +2917,15 @@ namespace AnikiHelper.Services.WebBrowser
 
                     var title = new System.Text.StringBuilder(256);
                     GetWindowTextW(hWnd, title, title.Capacity);
+                    var text = title.ToString().Trim();
+                    if (protectedTitles.Contains(text) ||
+                        protectedTitles.Any(t => t.Length > 3 && text.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        return true;
+                    }
+
                     logger?.Info("[AnikiHelper][WebBrowser] Closed stray browser window '" + title + "' (" + cls + ", process " + owner + ").");
+                    lastStrayCloseUtc = DateTime.UtcNow;
                     PostMessageW(hWnd, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
                     return true;
                 }, IntPtr.Zero);
@@ -2894,6 +2940,15 @@ namespace AnikiHelper.Services.WebBrowser
         {
             logger?.Warn(
                 "[AnikiHelper][WebBrowser] WebView2 process failed: " + e.ProcessFailedKind);
+
+            // Kill switch: if the engine died right after we closed a window, that window was
+            // ours; stop closing windows for the rest of this session.
+            if (!strayGuardDisabled && (DateTime.UtcNow - lastStrayCloseUtc).TotalSeconds < 3)
+            {
+                strayGuardDisabled = true;
+                strayWindowTimer?.Stop();
+                logger?.Warn("[AnikiHelper][WebBrowser] Stray window cleanup turned off for this session (the browser stopped right after a window was closed).");
+            }
             SetFooterStatus(Loc("WebBrowser_ProcessFailed", "Browser process stopped"));
         }
 
