@@ -1603,6 +1603,11 @@ namespace AnikiHelper.Services.Visualizer
 
         private const double LowHz = 40;
         private const double HighHz = 16000;
+        private static readonly double MelLow = 2595 * Math.Log10(1 + (LowHz / 700));
+        private static readonly double MelHigh = 2595 * Math.Log10(1 + (HighHz / 700));
+        private const double DimpleDepth = 0.15;   // x edge length
+        private double[] mx, my, mz;          // direction each piece moves (its big plate's normal)
+        private double[] melLo, melHi;        // each piece's frequency slice (mel)
 
         private int count;
         private double[] bandLow, bandHigh;   // each triangle's slice, in spectrum bins
@@ -1624,15 +1629,6 @@ namespace AnikiHelper.Services.Visualizer
         private int[] order;
         private int frontCount;
         private int[] fillColour;
-
-        // About a third of the plates are split into 3 triangles around a centre sunk slightly
-        // inward (a shallow dimple), as in the demo picture.
-        private const double DimpleShare = 0.35;
-        private const double DimpleDepth = 0.22;   // x edge length
-        private bool[] dimpled;
-        private double dimpleDepth;
-        private float[] dcx, dcy;                 // projected dimple centres
-        private int[] subColour;                  // 3 sub-faces x RGB per plate
 
         private readonly double[] ppx = new double[Capacity], ppy = new double[Capacity], ppz = new double[Capacity];
         private readonly double[] pvx = new double[Capacity], pvy = new double[Capacity], pvz = new double[Capacity];
@@ -1718,43 +1714,113 @@ namespace AnikiHelper.Services.Visualizer
                 faces = next;
             }
 
-            count = faces.Count;
+            // 320 big plates. The centre child of every group of 4 from the last subdivision (80
+            // plates, spread evenly) is split into 3 pieces around a centre sunk slightly inward,
+            // like the demo picture. Every piece moves on its own, along its big plate's normal.
+            // Big plates are shuffled over the frequency slices; the 3 pieces of a split plate
+            // share their plate's slice in neighbouring thirds (similar, not the same).
+            var plates = faces.Count;
             var e0 = verts[faces[0][0]];
             var e1 = verts[faces[0][1]];
-            dimpleDepth = DimpleDepth * Math.Sqrt(((e1[0] - e0[0]) * (e1[0] - e0[0])) + ((e1[1] - e0[1]) * (e1[1] - e0[1])) + ((e1[2] - e0[2]) * (e1[2] - e0[2])));
-
-            // Unity shuffles which triangle listens to which bin.
-            var shuffle = new int[count];
-            for (var i = 0; i < count; i++)
+            var edge = Math.Sqrt(((e1[0] - e0[0]) * (e1[0] - e0[0])) + ((e1[1] - e0[1]) * (e1[1] - e0[1])) + ((e1[2] - e0[2]) * (e1[2] - e0[2])));
+            var slot = new int[plates];
+            for (var i = 0; i < plates; i++)
             {
-                shuffle[i] = i;
+                slot[i] = i;
             }
 
             var rng = new Random(11);
-            for (var i = count - 1; i > 0; i--)
+            for (var i = plates - 1; i > 0; i--)
             {
                 var j = rng.Next(i + 1);
-                var swap = shuffle[i];
-                shuffle[i] = shuffle[j];
-                shuffle[j] = swap;
+                var swap = slot[i];
+                slot[i] = slot[j];
+                slot[j] = swap;
             }
 
+            var pieces = new List<double[]>();   // 9 coords + 3 move normal + mel lo/hi
+            for (var p = 0; p < plates; p++)
+            {
+                var a = verts[faces[p][0]];
+                var b = verts[faces[p][1]];
+                var c = verts[faces[p][2]];
+                var pn = Normalize(((b[1] - a[1]) * (c[2] - a[2])) - ((b[2] - a[2]) * (c[1] - a[1])),
+                    ((b[2] - a[2]) * (c[0] - a[0])) - ((b[0] - a[0]) * (c[2] - a[2])),
+                    ((b[0] - a[0]) * (c[1] - a[1])) - ((b[1] - a[1]) * (c[0] - a[0])));
+                if ((pn[0] * (a[0] + b[0] + c[0])) + (pn[1] * (a[1] + b[1] + c[1])) + (pn[2] * (a[2] + b[2] + c[2])) < 0)
+                {
+                    pn[0] = -pn[0];
+                    pn[1] = -pn[1];
+                    pn[2] = -pn[2];
+                }
+
+                var m0 = MelLow + ((MelHigh - MelLow) * slot[p] / plates);
+                var m1 = MelLow + ((MelHigh - MelLow) * (slot[p] + 1) / plates);
+                if (p % 4 == 3)
+                {
+                    var centre = new[]
+                    {
+                        ((a[0] + b[0] + c[0]) / 3) - (pn[0] * DimpleDepth * edge),
+                        ((a[1] + b[1] + c[1]) / 3) - (pn[1] * DimpleDepth * edge),
+                        ((a[2] + b[2] + c[2]) / 3) - (pn[2] * DimpleDepth * edge)
+                    };
+                    var thirds = new[] { 0, 1, 2 };
+                    for (var k = 2; k > 0; k--)
+                    {
+                        var j = rng.Next(k + 1);
+                        var swap = thirds[k];
+                        thirds[k] = thirds[j];
+                        thirds[j] = swap;
+                    }
+
+                    var corners = new[] { a, b, c };
+                    for (var k = 0; k < 3; k++)
+                    {
+                        var u = corners[k];
+                        var v = corners[(k + 1) % 3];
+                        pieces.Add(new[]
+                        {
+                            u[0], u[1], u[2], v[0], v[1], v[2], centre[0], centre[1], centre[2],
+                            pn[0], pn[1], pn[2],
+                            m0 + ((m1 - m0) * thirds[k] / 3), m0 + ((m1 - m0) * (thirds[k] + 1) / 3)
+                        });
+                    }
+                }
+                else
+                {
+                    pieces.Add(new[] { a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], pn[0], pn[1], pn[2], m0, m1 });
+                }
+            }
+
+            count = pieces.Count;
             tx = new double[count * 3];
             ty = new double[count * 3];
             tz = new double[count * 3];
             nx = new double[count];
             ny = new double[count];
             nz = new double[count];
+            mx = new double[count];
+            my = new double[count];
+            mz = new double[count];
+            melLo = new double[count];
+            melHi = new double[count];
             for (var i = 0; i < count; i++)
             {
-                var f = faces[shuffle[i]];
+                var q = pieces[i];
                 for (var k = 0; k < 3; k++)
                 {
-                    tx[(i * 3) + k] = verts[f[k]][0];
-                    ty[(i * 3) + k] = verts[f[k]][1];
-                    tz[(i * 3) + k] = verts[f[k]][2];
+                    tx[(i * 3) + k] = q[k * 3];
+                    ty[(i * 3) + k] = q[(k * 3) + 1];
+                    tz[(i * 3) + k] = q[(k * 3) + 2];
                 }
 
+                mx[i] = q[9];
+                my[i] = q[10];
+                mz[i] = q[11];
+                melLo[i] = q[12];
+                melHi[i] = q[13];
+
+                // Facing / lighting normal of the piece itself (a split piece tilts into its dent).
                 var ux = tx[(i * 3) + 1] - tx[i * 3];
                 var uy = ty[(i * 3) + 1] - ty[i * 3];
                 var uz = tz[(i * 3) + 1] - tz[i * 3];
@@ -1762,10 +1828,7 @@ namespace AnikiHelper.Services.Visualizer
                 var vy = ty[(i * 3) + 2] - ty[i * 3];
                 var vz = tz[(i * 3) + 2] - tz[i * 3];
                 var n = Normalize((uy * vz) - (uz * vy), (uz * vx) - (ux * vz), (ux * vy) - (uy * vx));
-                var cx = tx[i * 3] + tx[(i * 3) + 1] + tx[(i * 3) + 2];
-                var cy = ty[i * 3] + ty[(i * 3) + 1] + ty[(i * 3) + 2];
-                var cz2 = tz[i * 3] + tz[(i * 3) + 1] + tz[(i * 3) + 2];
-                var sign = (n[0] * cx) + (n[1] * cy) + (n[2] * cz2) < 0 ? -1 : 1;
+                var sign = (n[0] * mx[i]) + (n[1] * my[i]) + (n[2] * mz[i]) < 0 ? -1 : 1;
                 nx[i] = n[0] * sign;
                 ny[i] = n[1] * sign;
                 nz[i] = n[2] * sign;
@@ -1795,15 +1858,6 @@ namespace AnikiHelper.Services.Visualizer
             sy = new float[count * 3];
             order = new int[count];
             fillColour = new int[count * 3];
-            dimpled = new bool[count];
-            dcx = new float[count];
-            dcy = new float[count];
-            subColour = new int[count * 9];
-            var dimpleRandom = new Random(5);
-            for (var i = 0; i < count; i++)
-            {
-                dimpled[i] = dimpleRandom.NextDouble() < DimpleShare;
-            }
             for (var i = 0; i < Capacity; i++)
             {
                 page[i] = 1;
@@ -1889,7 +1943,7 @@ namespace AnikiHelper.Services.Visualizer
                 for (var k = 0; k < 3; k++)
                 {
                     var j = (i * 3) + k;
-                    Rotate(tx[j] + (nx[i] * d), ty[j] + (ny[i] * d), tz[j] + (nz[i] * d), ca, sa, cb, sb, out wx[j], out wy[j], out wz[j]);
+                    Rotate(tx[j] + (mx[i] * d), ty[j] + (my[i] * d), tz[j] + (mz[i] * d), ca, sa, cb, sb, out wx[j], out wy[j], out wz[j]);
                     var z = Math.Max(0.05, wz[j] + CameraDistance);
                     sx[j] = (float)(centreX + (wx[j] * focal / z));
                     sy[j] = (float)(centreY - (wy[j] * focal / z));
@@ -1914,41 +1968,6 @@ namespace AnikiHelper.Services.Visualizer
                 fillColour[i * 3] = 0;
                 fillColour[(i * 3) + 1] = (int)(0.085 * shade * 256);
                 fillColour[(i * 3) + 2] = (int)(0.12 * shade * 256);
-
-                if (dimpled[i])
-                {
-                    // Sunken centre, and each of the 3 sub-faces lit by its own tilt.
-                    var czw = (wz[i * 3] + wz[(i * 3) + 1] + wz[(i * 3) + 2]) / 3;
-                    var px0 = cxw - (wnx[i] * dimpleDepth);
-                    var py0 = cyw - (wny[i] * dimpleDepth);
-                    var pz0 = czw - (wnz[i] * dimpleDepth);
-                    var depth = Math.Max(0.05, pz0 + CameraDistance);
-                    dcx[i] = (float)(centreX + (px0 * focal / depth));
-                    dcy[i] = (float)(centreY - (py0 * focal / depth));
-                    for (var k = 0; k < 3; k++)
-                    {
-                        var a = (i * 3) + k;
-                        var b = (i * 3) + ((k + 1) % 3);
-                        var ux = wx[b] - wx[a];
-                        var uy = wy[b] - wy[a];
-                        var uz = wz[b] - wz[a];
-                        var vx = px0 - wx[a];
-                        var vy = py0 - wy[a];
-                        var vz = pz0 - wz[a];
-                        var sn = Normalize((uy * vz) - (uz * vy), (uz * vx) - (ux * vz), (ux * vy) - (uy * vx));
-                        if ((sn[0] * wnx[i]) + (sn[1] * wny[i]) + (sn[2] * wnz[i]) < 0)
-                        {
-                            sn[0] = -sn[0];
-                            sn[1] = -sn[1];
-                            sn[2] = -sn[2];
-                        }
-
-                        var subShade = 0.45 + (0.55 * Math.Max(0, (sn[0] * Light[0]) + (sn[1] * Light[1]) + (sn[2] * Light[2])));
-                        subColour[(i * 9) + (k * 3)] = 0;
-                        subColour[(i * 9) + (k * 3) + 1] = (int)(0.085 * subShade * 256);
-                        subColour[(i * 9) + (k * 3) + 2] = (int)(0.12 * subShade * 256);
-                    }
-                }
             }
 
             Array.Sort(order, 0, frontCount, Comparer<int>.Create((a, b) => cz[b].CompareTo(cz[a])));
@@ -1963,7 +1982,8 @@ namespace AnikiHelper.Services.Visualizer
             dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
         }
 
-        // Mel-spaced slices from 40 Hz to 16 kHz: few for the bass, most for vocals and highs.
+        // Mel-spaced slices from 40 Hz to 16 kHz (few for the bass, most for vocals and highs),
+        // converted to spectrum bins.
         private void EnsureBandSlices(float binHz)
         {
             if (bandLow != null && Math.Abs(binHz - bandBinHz) < 0.01f)
@@ -1974,14 +1994,10 @@ namespace AnikiHelper.Services.Visualizer
             bandBinHz = Math.Max(1f, binHz);
             bandLow = new double[count];
             bandHigh = new double[count];
-            var melLow = 2595 * Math.Log10(1 + (LowHz / 700));
-            var melHigh = 2595 * Math.Log10(1 + (HighHz / 700));
             for (var i = 0; i < count; i++)
             {
-                var m0 = melLow + ((melHigh - melLow) * i / count);
-                var m1 = melLow + ((melHigh - melLow) * (i + 1) / count);
-                bandLow[i] = 700 * (Math.Pow(10, m0 / 2595) - 1) / bandBinHz;
-                bandHigh[i] = 700 * (Math.Pow(10, m1 / 2595) - 1) / bandBinHz;
+                bandLow[i] = 700 * (Math.Pow(10, melLo[i] / 2595) - 1) / bandBinHz;
+                bandHigh[i] = 700 * (Math.Pow(10, melHi[i] / 2595) - 1) / bandBinHz;
             }
         }
 
@@ -2232,9 +2248,6 @@ namespace AnikiHelper.Services.Visualizer
             var wireR = (int)(0.25 * 1.45 * 256);
             var wireG = (int)(1.0 * 1.45 * 256);
             var wireB = (int)(0.92 * 1.45 * 256);
-            var spokeR = (wireR * 85) / 100;
-            var spokeG = (wireG * 85) / 100;
-            var spokeB = (wireB * 85) / 100;
             const int bgR = (int)(0.045 * 256), bgG = (int)(0.045 * 256), bgB = (int)(0.055 * 256);
 
             // Bucket visible particle streaks by the strips they touch.
@@ -2315,36 +2328,13 @@ namespace AnikiHelper.Services.Visualizer
                 {
                     var i = order[o];
                     var j = i * 3;
-                    if (dimpled[i])
-                    {
-                        for (var k = 0; k < 3; k++)
-                        {
-                            var a = j + k;
-                            var b = j + ((k + 1) % 3);
-                            var c = (i * 9) + (k * 3);
-                            FillTriangle(sx[a], sy[a], sx[b], sy[b], dcx[i], dcy[i],
-                                subColour[c], subColour[c + 1], subColour[c + 2], minY, maxY);
-                        }
-                    }
-                    else
-                    {
-                        FillTriangle(sx[j], sy[j], sx[j + 1], sy[j + 1], sx[j + 2], sy[j + 2],
-                            fillColour[j], fillColour[j + 1], fillColour[j + 2], minY, maxY);
-                    }
-
+                    FillTriangle(sx[j], sy[j], sx[j + 1], sy[j + 1], sx[j + 2], sy[j + 2],
+                        fillColour[j], fillColour[j + 1], fillColour[j + 2], minY, maxY);
                     for (var k = 0; k < 3; k++)
                     {
                         var a = j + k;
                         var b = j + ((k + 1) % 3);
                         WireLine(sx[a], sy[a], sx[b], sy[b], lineWidth, wireR, wireG, wireB, minY, maxY);
-                    }
-
-                    if (dimpled[i])
-                    {
-                        for (var k = 0; k < 3; k++)
-                        {
-                            WireLine(sx[j + k], sy[j + k], dcx[i], dcy[i], lineWidth, spokeR, spokeG, spokeB, minY, maxY);
-                        }
                     }
                 }
 
