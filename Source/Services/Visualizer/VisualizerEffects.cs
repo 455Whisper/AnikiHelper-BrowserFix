@@ -1625,6 +1625,15 @@ namespace AnikiHelper.Services.Visualizer
         private int frontCount;
         private int[] fillColour;
 
+        // About a third of the plates are split into 3 triangles around a centre sunk slightly
+        // inward (a shallow dimple), as in the demo picture.
+        private const double DimpleShare = 0.35;
+        private const double DimpleDepth = 0.22;   // x edge length
+        private bool[] dimpled;
+        private double dimpleDepth;
+        private float[] dcx, dcy;                 // projected dimple centres
+        private int[] subColour;                  // 3 sub-faces x RGB per plate
+
         private readonly double[] ppx = new double[Capacity], ppy = new double[Capacity], ppz = new double[Capacity];
         private readonly double[] pvx = new double[Capacity], pvy = new double[Capacity], pvz = new double[Capacity];
         private readonly double[] page = new double[Capacity], plife = new double[Capacity];
@@ -1710,6 +1719,9 @@ namespace AnikiHelper.Services.Visualizer
             }
 
             count = faces.Count;
+            var e0 = verts[faces[0][0]];
+            var e1 = verts[faces[0][1]];
+            dimpleDepth = DimpleDepth * Math.Sqrt(((e1[0] - e0[0]) * (e1[0] - e0[0])) + ((e1[1] - e0[1]) * (e1[1] - e0[1])) + ((e1[2] - e0[2]) * (e1[2] - e0[2])));
 
             // Unity shuffles which triangle listens to which bin.
             var shuffle = new int[count];
@@ -1783,6 +1795,15 @@ namespace AnikiHelper.Services.Visualizer
             sy = new float[count * 3];
             order = new int[count];
             fillColour = new int[count * 3];
+            dimpled = new bool[count];
+            dcx = new float[count];
+            dcy = new float[count];
+            subColour = new int[count * 9];
+            var dimpleRandom = new Random(5);
+            for (var i = 0; i < count; i++)
+            {
+                dimpled[i] = dimpleRandom.NextDouble() < DimpleShare;
+            }
             for (var i = 0; i < Capacity; i++)
             {
                 page[i] = 1;
@@ -1893,6 +1914,41 @@ namespace AnikiHelper.Services.Visualizer
                 fillColour[i * 3] = 0;
                 fillColour[(i * 3) + 1] = (int)(0.085 * shade * 256);
                 fillColour[(i * 3) + 2] = (int)(0.12 * shade * 256);
+
+                if (dimpled[i])
+                {
+                    // Sunken centre, and each of the 3 sub-faces lit by its own tilt.
+                    var czw = (wz[i * 3] + wz[(i * 3) + 1] + wz[(i * 3) + 2]) / 3;
+                    var px0 = cxw - (wnx[i] * dimpleDepth);
+                    var py0 = cyw - (wny[i] * dimpleDepth);
+                    var pz0 = czw - (wnz[i] * dimpleDepth);
+                    var depth = Math.Max(0.05, pz0 + CameraDistance);
+                    dcx[i] = (float)(centreX + (px0 * focal / depth));
+                    dcy[i] = (float)(centreY - (py0 * focal / depth));
+                    for (var k = 0; k < 3; k++)
+                    {
+                        var a = (i * 3) + k;
+                        var b = (i * 3) + ((k + 1) % 3);
+                        var ux = wx[b] - wx[a];
+                        var uy = wy[b] - wy[a];
+                        var uz = wz[b] - wz[a];
+                        var vx = px0 - wx[a];
+                        var vy = py0 - wy[a];
+                        var vz = pz0 - wz[a];
+                        var sn = Normalize((uy * vz) - (uz * vy), (uz * vx) - (ux * vz), (ux * vy) - (uy * vx));
+                        if ((sn[0] * wnx[i]) + (sn[1] * wny[i]) + (sn[2] * wnz[i]) < 0)
+                        {
+                            sn[0] = -sn[0];
+                            sn[1] = -sn[1];
+                            sn[2] = -sn[2];
+                        }
+
+                        var subShade = 0.45 + (0.55 * Math.Max(0, (sn[0] * Light[0]) + (sn[1] * Light[1]) + (sn[2] * Light[2])));
+                        subColour[(i * 9) + (k * 3)] = 0;
+                        subColour[(i * 9) + (k * 3) + 1] = (int)(0.085 * subShade * 256);
+                        subColour[(i * 9) + (k * 3) + 2] = (int)(0.12 * subShade * 256);
+                    }
+                }
             }
 
             Array.Sort(order, 0, frontCount, Comparer<int>.Create((a, b) => cz[b].CompareTo(cz[a])));
@@ -2176,6 +2232,9 @@ namespace AnikiHelper.Services.Visualizer
             var wireR = (int)(0.25 * 1.45 * 256);
             var wireG = (int)(1.0 * 1.45 * 256);
             var wireB = (int)(0.92 * 1.45 * 256);
+            var spokeR = (wireR * 85) / 100;
+            var spokeG = (wireG * 85) / 100;
+            var spokeB = (wireB * 85) / 100;
             const int bgR = (int)(0.045 * 256), bgG = (int)(0.045 * 256), bgB = (int)(0.055 * 256);
 
             // Bucket visible particle streaks by the strips they touch.
@@ -2256,13 +2315,36 @@ namespace AnikiHelper.Services.Visualizer
                 {
                     var i = order[o];
                     var j = i * 3;
-                    FillTriangle(sx[j], sy[j], sx[j + 1], sy[j + 1], sx[j + 2], sy[j + 2],
-                        fillColour[j], fillColour[j + 1], fillColour[j + 2], minY, maxY);
+                    if (dimpled[i])
+                    {
+                        for (var k = 0; k < 3; k++)
+                        {
+                            var a = j + k;
+                            var b = j + ((k + 1) % 3);
+                            var c = (i * 9) + (k * 3);
+                            FillTriangle(sx[a], sy[a], sx[b], sy[b], dcx[i], dcy[i],
+                                subColour[c], subColour[c + 1], subColour[c + 2], minY, maxY);
+                        }
+                    }
+                    else
+                    {
+                        FillTriangle(sx[j], sy[j], sx[j + 1], sy[j + 1], sx[j + 2], sy[j + 2],
+                            fillColour[j], fillColour[j + 1], fillColour[j + 2], minY, maxY);
+                    }
+
                     for (var k = 0; k < 3; k++)
                     {
                         var a = j + k;
                         var b = j + ((k + 1) % 3);
                         WireLine(sx[a], sy[a], sx[b], sy[b], lineWidth, wireR, wireG, wireB, minY, maxY);
+                    }
+
+                    if (dimpled[i])
+                    {
+                        for (var k = 0; k < 3; k++)
+                        {
+                            WireLine(sx[j + k], sy[j + k], dcx[i], dcy[i], lineWidth, spokeR, spokeG, spokeB, minY, maxY);
+                        }
                     }
                 }
 
