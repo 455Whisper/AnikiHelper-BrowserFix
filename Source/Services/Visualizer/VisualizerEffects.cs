@@ -1596,6 +1596,8 @@ namespace AnikiHelper.Services.Visualizer
         // Particles (VFX graph: lifetime 1-3 s, drag 1, turbulence 0.05).
         private const int Capacity = 40000;
         private const double SpawnRate = 20000;
+        private const double PassiveRate = 2500;     // anywhere on the sphere, drifting outward
+        private const double PassiveBrightness = 0.5;
 
         private static readonly double[] Light = Normalize(-0.4, 0.6, -0.7);
 
@@ -1627,6 +1629,8 @@ namespace AnikiHelper.Services.Visualizer
         private readonly double[] pvx = new double[Capacity], pvy = new double[Capacity], pvz = new double[Capacity];
         private readonly double[] page = new double[Capacity], plife = new double[Capacity];
         private readonly bool[] alive = new bool[Capacity];
+        private readonly bool[] passive = new bool[Capacity];
+        private double passiveAccumulator;
         private readonly float[] lx0 = new float[Capacity], ly0 = new float[Capacity], lx1 = new float[Capacity], ly1 = new float[Capacity];
         private readonly int[] lr = new int[Capacity], lg = new int[Capacity], lb = new int[Capacity];
         private double spawnAccumulator;
@@ -1960,8 +1964,8 @@ namespace AnikiHelper.Services.Visualizer
 
         private void UpdateParticles(double delta, double focal, double centreX, double centreY)
         {
-            // Spawn: 85% off plates moving outward right now (the faster, the more; these fly
-            // inward), 15% anywhere (these drift outward).
+            // Spawn: off plates moving outward right now (the faster, the more; these fly inward),
+            // plus a few passive ones anywhere (these drift outward, dimmer).
             double total = 0;
             for (var i = 0; i < count; i++)
             {
@@ -1970,9 +1974,20 @@ namespace AnikiHelper.Services.Visualizer
                 cumulative[i] = total;
             }
 
-            spawnAccumulator += SpawnRate * delta;
-            var spawn = (int)spawnAccumulator;
-            spawnAccumulator -= spawn;
+            // Passive particles: a low fixed rate. The rest of the budget only spawns off plates
+            // that are moving (nothing extra when the sphere is still).
+            passiveAccumulator += PassiveRate * delta;
+            var passiveSpawn = (int)passiveAccumulator;
+            passiveAccumulator -= passiveSpawn;
+            spawnAccumulator += (SpawnRate - PassiveRate) * delta;
+            var activeSpawn = (int)spawnAccumulator;
+            spawnAccumulator -= activeSpawn;
+            if (total <= 1e-6)
+            {
+                activeSpawn = 0;
+            }
+
+            var spawn = passiveSpawn + activeSpawn;
             var freeCount = 0;
             for (var i = 0; i < Capacity && freeCount < spawn; i++)
             {
@@ -1987,7 +2002,7 @@ namespace AnikiHelper.Services.Visualizer
                 var slot = freeSlots[n];
 
                 int tri;
-                var fromMovingPlate = total > 1e-6 && random.NextDouble() < 0.85;
+                var fromMovingPlate = n >= passiveSpawn && total > 1e-6;
                 if (fromMovingPlate)
                 {
                     var target = random.NextDouble() * total;
@@ -2030,6 +2045,7 @@ namespace AnikiHelper.Services.Visualizer
                 pvx[slot] = wnx[tri] * speed;
                 pvy[slot] = wny[tri] * speed;
                 pvz[slot] = wnz[tri] * speed;
+                passive[slot] = !fromMovingPlate;
                 page[slot] = 0;
                 plife[slot] = 1 + (random.NextDouble() * 2);
                 alive[slot] = true;
@@ -2106,7 +2122,7 @@ namespace AnikiHelper.Services.Visualizer
                         b = 1;
                     }
 
-                    var a = Math.Min(1, life * 12) * Math.Pow(1 - life, 0.25) * 1.4 * 256 * 0.8;
+                    var a = Math.Min(1, life * 12) * Math.Pow(1 - life, 0.25) * 1.4 * 256 * 0.8 * (passive[i] ? PassiveBrightness : 1);
                     lr[i] = 1 + (int)(r * a);
                     lg[i] = (int)(g * a);
                     lb[i] = (int)(b * a);
