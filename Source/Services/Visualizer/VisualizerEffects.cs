@@ -70,6 +70,8 @@ namespace AnikiHelper.Services.Visualizer
     /// "Ripple": a domed disc of triangulated wireframe seen from above. Sound enters at the
     /// centre and travels outward ring by ring, raising 3D peaks; colour runs from purple at the
     /// rim through cyan to green-yellow on the tallest peaks. Software-rendered like the mesh.
+    /// Styles: Rings, Burst, Spiral and Oval (a low-angle oval disc with ghost layers, a ribbon
+    /// crest and beat rings).
     /// </summary>
     internal sealed class RippleEffect : VisualEffect
     {
@@ -92,9 +94,10 @@ namespace AnikiHelper.Services.Visualizer
 
         private readonly float[][] history = new float[Rings][];
         private readonly float[] spokeSpectrum = new float[Spokes];
-        private readonly float[] px = new float[(Rings + 1) * Spokes];
-        private readonly float[] py = new float[(Rings + 1) * Spokes];
-        private readonly int[] pc = new int[(Rings + 1) * Spokes];
+        // Not readonly: the Oval style grows these to hold its three layers and particles.
+        private float[] px = new float[(Rings + 1) * Spokes];
+        private float[] py = new float[(Rings + 1) * Spokes];
+        private int[] pc = new int[(Rings + 1) * Spokes];
         private readonly Point[] stars;
         private int newest;
         private double step;
@@ -133,12 +136,12 @@ namespace AnikiHelper.Services.Visualizer
 
         public override int StyleCount
         {
-            get { return 3; }
+            get { return 4; }
         }
 
         public override string StyleName
         {
-            get { return Style == 0 ? "Rings" : Style == 1 ? "Burst" : "Spiral"; }
+            get { return Style == 0 ? "Rings" : Style == 1 ? "Burst" : Style == 2 ? "Spiral" : "Oval"; }
         }
 
         private static readonly Color SpiralLow = Color.FromRgb(0x62, 0x94, 0xCC);
@@ -355,6 +358,12 @@ namespace AnikiHelper.Services.Visualizer
 
         public override void Render(DrawingContext dc, Size size, AudioFrame audio, double time, double delta)
         {
+            if (Style == 3)
+            {
+                RenderOval(dc, size, audio, time, delta);
+                return;
+            }
+
             // Spectrum around the circle, mirrored left/right, with a little extra detail.
             var half = Spokes / 2.0;
             var rings = Style == 0;
@@ -722,6 +731,577 @@ namespace AnikiHelper.Services.Visualizer
             bitmap.WritePixels(new Int32Rect(0, 0, width, height), pixels, width * 4, 0);
             dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
 
+        }
+
+        // ======================= Oval =======================
+        // A flat oval disc of triangulated wireframe seen from a low angle, with dim "ghost"
+        // copies above and below. Angle around the disc is frequency, and sound travels from the
+        // centre to the rim. On top of that terrain: a ribbon crest that runs round the disc and
+        // lifts the rim, and a round wave sent out from the centre on every beat. Colour comes in
+        // big sector patches (sharp seams) that follow each part of the spectrum, plus height.
+        // Calm when the music is quiet, wild when it is loud.
+
+        private const int OvalGrid = 84;
+        private const int OvalBands = 48;
+        private const int OvalSectors = 12;
+        private const double OvalStep = 1.0 / 60;          // history slot length
+        private const int OvalHistory = 80;                // ~1.33 s from centre to rim
+        private const int OvalColourDelay = 36;            // colour patches reach the rim in ~0.6 s
+        private const int OvalParticles = 260;
+        private const int OvalMaxWaves = 16;
+
+        private bool ovalReady;
+        private double[] ovGx, ovGz, ovRad, ovAng, ovJag, ovJag2, ovBaseR, ovBaseG, ovBaseB, ovTerrEnv, ovProf;
+        private int[] ovBandStart, ovBandEnd;
+        private readonly double[] ovSmooth = new double[OvalBands];
+        private readonly double[] ovShaped = new double[OvalBands];
+        private float[][] ovHist;
+        private float[][] ovSecHist;
+        private readonly double[] ovSecPeak = new double[OvalSectors];
+        private int ovHead;
+        private double ovStepAcc;
+        private double ovTickAcc;
+        private double ovDome;
+        private double ovPhase1;
+        private double ovPhase2;
+        private double ovPrevLowMid;
+        private double ovFluxAvg;
+        private double ovLastWave = -10;
+        private readonly double[] ovWaveStart = new double[OvalMaxWaves];
+        private readonly double[] ovWaveAmp = new double[OvalMaxWaves];
+        private int ovWaveNext;
+        private double ovClock;
+        private float[] ovTerr, ovTemp, ovHeight;
+        private readonly double[] ovPartX = new double[OvalParticles];
+        private readonly double[] ovPartY = new double[OvalParticles];
+        private readonly double[] ovPartV = new double[OvalParticles];
+        private Random ovRandom;
+        private int[] ovBg;
+        private int ovBgWidth;
+        private int ovBgHeight;
+        private int[] ovTone;
+
+        private static readonly double[] OvalRampAt = { 0.0, 0.2, 0.4, 0.58, 0.72, 0.83, 0.92, 1.0 };
+        private static readonly double[,] OvalRamp =
+        {
+            { 0.20, 0.80, 1.00 },   // light cyan
+            { 0.15, 0.95, 1.00 },   // cyan
+            { 0.10, 1.00, 0.35 },   // green
+            { 0.85, 1.00, 0.15 },   // yellow
+            { 1.00, 0.55, 0.10 },   // orange
+            { 1.00, 0.15, 0.20 },   // red
+            { 1.00, 0.20, 0.90 },   // magenta
+            { 1.00, 0.90, 1.00 }    // white-hot
+        };
+
+        private void EnsureOval()
+        {
+            if (ovalReady)
+            {
+                return;
+            }
+
+            ovalReady = true;
+            var n = OvalGrid * OvalGrid;
+            ovGx = new double[n];
+            ovGz = new double[n];
+            ovRad = new double[n];
+            ovAng = new double[n];
+            ovJag = new double[n];
+            ovJag2 = new double[n];
+            ovBaseR = new double[n];
+            ovBaseG = new double[n];
+            ovBaseB = new double[n];
+            ovTerrEnv = new double[n];
+            ovProf = new double[n];
+            ovTerr = new float[n];
+            ovTemp = new float[n];
+            ovHeight = new float[n];
+            var random = new Random(7);
+            for (var i = 0; i < OvalGrid; i++)
+            {
+                for (var j = 0; j < OvalGrid; j++)
+                {
+                    var k = (i * OvalGrid) + j;
+                    // Square grid squeezed into a disc, so the rim is a smooth oval.
+                    var sx = (j / (double)(OvalGrid - 1) * 2) - 1;
+                    var sz = (i / (double)(OvalGrid - 1) * 2) - 1;
+                    var gx = sx * Math.Sqrt(1 - (sz * sz / 2));
+                    var gz = sz * Math.Sqrt(1 - (sx * sx / 2));
+                    var r = Math.Min(1.0, Math.Sqrt((gx * gx) + (gz * gz)));
+                    var a = Math.Atan2(gx, -gz); // 0 at the back, +pi/2 right, -pi/2 left
+                    ovGx[k] = gx;
+                    ovGz[k] = gz;
+                    ovRad[k] = r;
+                    ovAng[k] = a;
+                    ovJag[k] = random.NextDouble();
+                    ovJag2[k] = random.NextDouble();
+
+                    // Resting colour: blue on the left, magenta on the right, seam at the back.
+                    var ts = SmoothStep(0, 1, (Math.Sin(a) + 0.3) / 0.6);
+                    ovBaseR[k] = ((0.10 * (1 - ts)) + (0.75 * ts)) * 0.62;
+                    ovBaseG[k] = ((0.55 * (1 - ts)) + (0.15 * ts)) * 0.62;
+                    ovBaseB[k] = 0.62;
+                    ovTerrEnv[k] = 0.3 + (0.7 * Math.Sqrt(Math.Max(0, 1 - (r * r))));
+                    var p = (r - 0.62) / 0.33;
+                    ovProf[k] = Math.Exp(-p * p) + (0.35 * r * r);
+                }
+            }
+
+            // 48 bands, log-spaced 30 Hz - 12 kHz, each averaging the analyzer bands it covers.
+            ovBandStart = new int[OvalBands];
+            ovBandEnd = new int[OvalBands];
+            for (var b = 0; b < OvalBands; b++)
+            {
+                var lo = 30 * Math.Pow(400, b / (double)OvalBands);
+                var hi = 30 * Math.Pow(400, (b + 1) / (double)OvalBands);
+                var s = BandFor(Math.Max(50, lo));
+                var e = Math.Max(s, BandFor(Math.Max(50, hi)) - 1);
+                ovBandStart[b] = s;
+                ovBandEnd[b] = Math.Max(s, Math.Min(AudioFrame.BandCount - 1, e));
+            }
+
+            ovHist = new float[OvalHistory][];
+            ovSecHist = new float[OvalHistory][];
+            for (var h = 0; h < OvalHistory; h++)
+            {
+                ovHist[h] = new float[OvalBands];
+                ovSecHist[h] = new float[OvalSectors];
+            }
+
+            for (var s = 0; s < OvalSectors; s++)
+            {
+                ovSecPeak[s] = 0.2;
+            }
+
+            for (var w = 0; w < OvalMaxWaves; w++)
+            {
+                ovWaveStart[w] = -100;
+            }
+
+            ovRandom = new Random(7);
+            for (var p = 0; p < OvalParticles; p++)
+            {
+                ovPartX[p] = (ovRandom.NextDouble() * 2.4) - 1.2;
+                ovPartY[p] = (ovRandom.NextDouble() * 2.4) - 1.2;
+                ovPartV[p] = 0.3 + (ovRandom.NextDouble() * 0.7);
+            }
+
+            // Soft tone curve: bright overlaps roll off toward white instead of clipping.
+            ovTone = new int[4096];
+            for (var v = 0; v < ovTone.Length; v++)
+            {
+                ovTone[v] = (int)(255 * (1 - Math.Exp(-v / 260.0)));
+            }
+
+            var vertices = (3 * OvalGrid * OvalGrid) + (2 * OvalParticles);
+            if (px.Length < vertices)
+            {
+                px = new float[vertices];
+                py = new float[vertices];
+                pc = new int[vertices];
+            }
+        }
+
+        private float[] OvalSlot(float[][] ring, int age)
+        {
+            return ring[((ovHead - age) % OvalHistory + OvalHistory) % OvalHistory];
+        }
+
+        private void RenderOval(DrawingContext dc, Size size, AudioFrame audio, double time, double delta)
+        {
+            EnsureOval();
+            ovClock += delta;
+
+            // ---- audio -> 48 shaped bands (fast attack, slower release) ----
+            var loud = Math.Pow(Math.Max(0, Math.Min(1, (double)audio.ColourLoudness)), 1.5);
+            var attack = 1 - Math.Exp(-31.5 * delta);
+            var release = 1 - Math.Exp(-6.0 * delta);
+            double mean = 0, lowMid = 0, mid = 0, bass = 0;
+            for (var b = 0; b < OvalBands; b++)
+            {
+                double sum = 0;
+                for (var i = ovBandStart[b]; i <= ovBandEnd[b]; i++)
+                {
+                    sum += audio.Bands[i];
+                }
+
+                var raw = Math.Max(0, Math.Min(1, sum / (ovBandEnd[b] - ovBandStart[b] + 1)));
+                ovSmooth[b] += (raw - ovSmooth[b]) * (raw > ovSmooth[b] ? attack : release);
+                var shaped = Math.Pow(ovSmooth[b], 1.25) * (0.3 + (0.7 * loud));
+                ovShaped[b] = shaped;
+                mean += shaped;
+                if (b < 20) { lowMid += shaped; }
+                if (b >= 8 && b < 30) { mid += shaped; }
+                if (b < 8) { bass += shaped; }
+            }
+
+            mean /= OvalBands;
+            lowMid /= 20;
+            mid /= 22;
+            bass /= 8;
+
+            var domeTarget = mean * 1.6;
+            ovDome += (domeTarget - ovDome) * (1 - Math.Exp(-(domeTarget > ovDome ? 10.7 : 1.86) * delta));
+            var dome = Math.Min(1.0, ovDome);
+
+            // Ribbon travels round faster as the music gets louder.
+            ovPhase1 += (1.05 + (3.3 * loud)) * delta;
+            ovPhase2 += (0.75 + (2.4 * mid)) * delta;
+
+            // ---- history: sound travels from the centre to the rim ----
+            ovStepAcc += delta / OvalStep;
+            while (ovStepAcc >= 1)
+            {
+                ovStepAcc -= 1;
+                ovHead = (ovHead + 1) % OvalHistory;
+            }
+
+            var live = ovHist[ovHead];
+            var liveSec = ovSecHist[ovHead];
+            for (var b = 0; b < OvalBands; b++)
+            {
+                live[b] = (float)ovShaped[b];
+            }
+
+            var peakDecay = Math.Exp(-delta / 20.0);
+            for (var s = 0; s < OvalSectors; s++)
+            {
+                double sum = 0;
+                var from = (s * OvalBands) / OvalSectors;
+                var to = ((s + 1) * OvalBands) / OvalSectors;
+                for (var b = from; b < to; b++)
+                {
+                    sum += ovShaped[b];
+                }
+
+                var level = sum / Math.Max(1, to - from);
+                ovSecPeak[s] = Math.Max(Math.Max(0.15, ovSecPeak[s] * peakDecay), level);
+                liveSec[s] = (float)Math.Min(1.0, level / (ovSecPeak[s] * 0.8));
+            }
+
+            // ---- beat waves: a jump in the low/mid level sends a ring out from the centre ----
+            ovTickAcc += delta;
+            if (ovTickAcc >= 1.0 / 30)
+            {
+                ovTickAcc %= 1.0 / 30;
+                var flux = Math.Max(0, lowMid - ovPrevLowMid);
+                ovPrevLowMid = lowMid;
+                ovFluxAvg = (ovFluxAvg * 0.95) + (flux * 0.05);
+                if (flux > Math.Max(0.02, 2.2 * ovFluxAvg) && ovClock - ovLastWave >= 0.16)
+                {
+                    ovLastWave = ovClock;
+                    ovWaveStart[ovWaveNext] = ovClock;
+                    ovWaveAmp[ovWaveNext] = Math.Min(1.0, flux * 6) * (0.35 + (0.65 * loud));
+                    ovWaveNext = (ovWaveNext + 1) % OvalMaxWaves;
+                }
+            }
+
+            var rot = 0.11 * time;
+            var frac = ovStepAcc;
+
+            // ---- terrain: angle = frequency, radius = time ----
+            Parallel.For(0, OvalGrid, i =>
+            {
+                for (var j = 0; j < OvalGrid; j++)
+                {
+                    var k = (i * OvalGrid) + j;
+                    var ang = ovAng[k];
+                    var a = ((ang + rot + Math.PI) % (2 * Math.PI) + (2 * Math.PI)) % (2 * Math.PI);
+                    var fb = (1 - Math.Abs((a / Math.PI) - 1)) * (OvalBands - 1);
+                    fb += Math.Sin(ang + (0.7 * rot)) * 0.18 * OvalBands * 0.3;
+                    fb = Math.Max(0, Math.Min(OvalBands - 1, fb));
+                    var age = Math.Max(0, (ovRad[k] * (OvalHistory - 2)) - frac);
+                    var a0 = (int)age;
+                    var at = age - a0;
+                    var b0 = (int)fb;
+                    var bt = fb - b0;
+                    var b1 = Math.Min(OvalBands - 1, b0 + 1);
+                    var h0 = OvalSlot(ovHist, a0);
+                    var h1 = OvalSlot(ovHist, Math.Min(OvalHistory - 1, a0 + 1));
+                    var v0 = (h0[b0] * (1 - bt)) + (h0[b1] * bt);
+                    var v1 = (h1[b0] * (1 - bt)) + (h1[b1] * bt);
+                    ovTerr[k] = (float)((v0 * (1 - at)) + (v1 * at));
+                }
+            });
+
+            // Blob the terrain into mountains (small gaussian on the grid).
+            BlurOvalGrid(ovTerr, ovTemp, 1.7);
+            double terrMean = 0;
+            for (var k = 0; k < ovTerr.Length; k++)
+            {
+                terrMean += ovTerr[k];
+            }
+
+            terrMean /= ovTerr.Length;
+
+            // Active beat waves.
+            var waveR = new double[OvalMaxWaves];
+            var waveA = new double[OvalMaxWaves];
+            var waveCount = 0;
+            for (var w = 0; w < OvalMaxWaves; w++)
+            {
+                var waveAge = ovClock - ovWaveStart[w];
+                if (waveAge >= 0 && waveAge < 1.33)
+                {
+                    waveR[waveCount] = waveAge * 1.45;
+                    waveA[waveCount] = ovWaveAmp[w] * Math.Exp(-waveAge * 1.6) * 0.55;
+                    waveCount++;
+                }
+            }
+
+            EnsureBuffers(size);
+            var width = this.width;
+            var height = this.height;
+            var cx = width / 2.0;
+            var cy = height * 0.5;
+            var rx = width * 0.36;
+            var ry = rx * 0.22;
+            var hs = rx * 0.55;
+            var ghostDy = rx * 0.42;
+            var layer = OvalGrid * OvalGrid;
+
+            // ---- heights, colours and the three projected layers ----
+            Parallel.For(0, OvalGrid, i =>
+            {
+                for (var j = 0; j < OvalGrid; j++)
+                {
+                    var k = (i * OvalGrid) + j;
+                    var r = ovRad[k];
+                    var ang = ovAng[k];
+
+                    var terr = Math.Max(0, ovTerr[k] - (0.35 * terrMean)) * 1.4 * ovTerrEnv[k];
+
+                    // Ribbon: a wavy crest that travels round the disc and lifts the rim.
+                    var th = ang + (rot * 0.5);
+                    var w1 = Math.Pow(0.5 + (0.5 * Math.Sin((2 * th) + ovPhase1)), 1.6);
+                    var w2 = Math.Pow(0.5 + (0.5 * Math.Sin((3 * th) - ovPhase2 + 1.3)), 2.0);
+                    var rib = ((0.55 * w1) + (0.45 * w2)) * ovProf[k] * (0.12 + (0.75 * mid) + (0.25 * loud * mid));
+
+                    // Rings: each beat's crest (with a small trough behind it).
+                    var ring = 0.0;
+                    for (var w = 0; w < waveCount; w++)
+                    {
+                        var d1 = (r - waveR[w]) / 0.075;
+                        var d2 = (r - waveR[w] + 0.14) / 0.08;
+                        ring += waveA[w] * (Math.Exp(-d1 * d1) - (0.35 * Math.Exp(-d2 * d2)));
+                    }
+
+                    ring *= 0.75 + (0.5 * ovJag2[k]);
+
+                    var h = (terr * 0.75) + rib + ring + (dome * 0.14 * Math.Max(0, 1 - (r * r)));
+                    h = Math.Max(0, h);
+                    h = 0.7 * (1 - Math.Exp(-h / 0.7 * 1.3)); // soft ceiling
+                    h *= 1 + (0.5 * (ovJag[k] - 0.5) * (0.6 + mean)); // sharp, separate peaks
+                    h = Math.Max(0, h);
+                    ovHeight[k] = (float)h;
+
+                    // Colour: sector patches that ripple outward, plus height.
+                    var sa = ((ang + (rot * 0.8)) % (2 * Math.PI) + (2 * Math.PI)) % (2 * Math.PI);
+                    var sector = Math.Min(OvalSectors - 1, (int)(sa / (2 * Math.PI) * OvalSectors));
+                    var slev = OvalSlot(ovSecHist, Math.Min(OvalHistory - 1, (int)(r * OvalColourDelay)))[sector];
+                    var sl = Math.Pow(Math.Max(0, Math.Min(1, (slev - 0.12) * 1.5)), 1.1);
+                    var cval = Math.Max(0, Math.Min(1, (0.8 * sl) + (0.8 * h)));
+                    var seg = 0;
+                    while (seg < OvalRampAt.Length - 2 && cval > OvalRampAt[seg + 1])
+                    {
+                        seg++;
+                    }
+
+                    var t = (cval - OvalRampAt[seg]) / (OvalRampAt[seg + 1] - OvalRampAt[seg]);
+                    var hr = OvalRamp[seg, 0] + ((OvalRamp[seg + 1, 0] - OvalRamp[seg, 0]) * t);
+                    var hg = OvalRamp[seg, 1] + ((OvalRamp[seg + 1, 1] - OvalRamp[seg, 1]) * t);
+                    var hb = OvalRamp[seg, 2] + ((OvalRamp[seg + 1, 2] - OvalRamp[seg, 2]) * t);
+                    var mix = Math.Min(1.0, cval * 3.2);
+                    var cr = (ovBaseR[k] * (1 - mix)) + (hr * mix);
+                    var cg = (ovBaseG[k] * (1 - mix)) + (hg * mix);
+                    var cb = (ovBaseB[k] * (1 - mix)) + (hb * mix);
+                    pc[(2 * layer) + k] = Pack(cr, cg, cb);
+                    var ghostColour = Pack((cr * 0.6) + 0.10, (cg * 0.6) + 0.35, (cb * 0.6) + 0.25);
+                    pc[k] = ghostColour;
+                    pc[layer + k] = ghostColour;
+
+                    // Projection: slight perspective, the far side a little smaller.
+                    var persp = 1.0 / (1.0 + (0.12 * -ovGz[k]));
+                    var gp = persp * 1.03;
+                    px[(2 * layer) + k] = (float)(cx + (ovGx[k] * rx * persp));
+                    py[(2 * layer) + k] = (float)(cy + (ovGz[k] * ry * persp) - (h * hs * persp));
+                    px[k] = (float)(cx + (ovGx[k] * rx * gp));
+                    py[k] = (float)(cy - ghostDy + (ovGz[k] * ry * persp) - (h * 0.95 * hs * persp));
+                    px[layer + k] = px[k];
+                    py[layer + k] = (float)(cy + ghostDy + (ovGz[k] * ry * persp) - (h * 0.95 * hs * persp));
+                }
+            });
+
+            Array.Clear(red, 0, red.Length);
+            Array.Clear(green, 0, green.Length);
+            Array.Clear(blue, 0, blue.Length);
+
+            // Ghost layers (dim) first, then the main layer.
+            OvalMesh(0, 61);
+            OvalMesh(layer, 61);
+            OvalMesh(2 * layer, 243);
+
+            // Particles: drift outward from the centre, faster and streakier on bass.
+            var speed = (0.0016 + (0.012 * bass)) * delta * 30;
+            var tail = (2 + (14 * bass)) * width / 1280.0;
+            var pbase = 3 * layer;
+            for (var p = 0; p < OvalParticles; p++)
+            {
+                ovPartX[p] += ovPartX[p] * speed * ovPartV[p] * 1.6;
+                ovPartY[p] += (ovPartY[p] * speed * ovPartV[p] * 1.6) + (0.0008 * ovPartV[p] * delta * 30);
+                if (Math.Abs(ovPartX[p]) > 1.3 || Math.Abs(ovPartY[p]) > 1.3)
+                {
+                    ovPartX[p] = (ovRandom.NextDouble() * 0.6) - 0.3;
+                    ovPartY[p] = (ovRandom.NextDouble() * 0.6) - 0.3;
+                }
+
+                var x = cx + (ovPartX[p] * width * 0.5);
+                var y = cy + (ovPartY[p] * height * 0.5);
+                var norm = Math.Sqrt((ovPartX[p] * ovPartX[p]) + (ovPartY[p] * ovPartY[p])) + 1e-6;
+                var len = Math.Max(1.2, tail * ovPartV[p]);
+                var a = pbase + (2 * p);
+                px[a] = (float)x;
+                py[a] = (float)y;
+                px[a + 1] = (float)(x - (ovPartX[p] / norm * len));
+                py[a + 1] = (float)(y - (ovPartY[p] / norm * len));
+                var c = (int)Math.Min(255, 120 + (120 * ovPartV[p]));
+                pc[a] = (c << 16) | (c << 8) | c;
+                pc[a + 1] = pc[a];
+                Line(a, a + 1, 400);
+            }
+
+            FlushLines();
+
+            Glow(red, glowR);
+            Glow(green, glowG);
+            Glow(blue, glowB);
+            ComposeOval();
+
+            bitmap.WritePixels(new Int32Rect(0, 0, width, height), pixels, width * 4, 0);
+            dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
+        }
+
+        private static int Pack(double r, double g, double b)
+        {
+            var ir = (int)Math.Max(0, Math.Min(255, r * 255));
+            var ig = (int)Math.Max(0, Math.Min(255, g * 255));
+            var ib = (int)Math.Max(0, Math.Min(255, b * 255));
+            return (ir << 16) | (ig << 8) | ib;
+        }
+
+        // Triangulated wireframe of one layer: across, down and one diagonal per cell.
+        private void OvalMesh(int offset, int strength)
+        {
+            for (var i = 0; i < OvalGrid; i++)
+            {
+                for (var j = 0; j < OvalGrid; j++)
+                {
+                    var a = offset + (i * OvalGrid) + j;
+                    if (j < OvalGrid - 1)
+                    {
+                        Line(a, a + 1, strength);
+                    }
+
+                    if (i < OvalGrid - 1)
+                    {
+                        Line(a, a + OvalGrid, strength);
+                        if (j < OvalGrid - 1)
+                        {
+                            Line(a, a + OvalGrid + 1, strength);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void BlurOvalGrid(float[] data, float[] temp, double sigma)
+        {
+            const int radius = 5;
+            var kernel = new float[(radius * 2) + 1];
+            float total = 0;
+            for (var i = -radius; i <= radius; i++)
+            {
+                kernel[i + radius] = (float)Math.Exp(-(i * i) / (2 * sigma * sigma));
+                total += kernel[i + radius];
+            }
+
+            for (var i = 0; i < kernel.Length; i++)
+            {
+                kernel[i] /= total;
+            }
+
+            var n = OvalGrid;
+            for (var y = 0; y < n; y++)
+            {
+                for (var x = 0; x < n; x++)
+                {
+                    float sum = 0;
+                    for (var k = -radius; k <= radius; k++)
+                    {
+                        var xx = Math.Max(0, Math.Min(n - 1, x + k));
+                        sum += data[(y * n) + xx] * kernel[k + radius];
+                    }
+
+                    temp[(y * n) + x] = sum;
+                }
+            }
+
+            for (var y = 0; y < n; y++)
+            {
+                for (var x = 0; x < n; x++)
+                {
+                    float sum = 0;
+                    for (var k = -radius; k <= radius; k++)
+                    {
+                        var yy = Math.Max(0, Math.Min(n - 1, y + k));
+                        sum += temp[(yy * n) + x] * kernel[k + radius];
+                    }
+
+                    data[(y * n) + x] = sum;
+                }
+            }
+        }
+
+        // Lines + glow through a soft tone curve, over a dark navy background with a vignette.
+        private void ComposeOval()
+        {
+            var w = width;
+            var h = height;
+            if (ovBg == null || ovBgWidth != w || ovBgHeight != h)
+            {
+                ovBgWidth = w;
+                ovBgHeight = h;
+                ovBg = new int[w * h];
+                for (var y = 0; y < h; y++)
+                {
+                    for (var x = 0; x < w; x++)
+                    {
+                        var dx = (x - (w / 2.0)) / (w * 0.7);
+                        var dy = (y - (h / 2.0)) / (h * 0.8);
+                        var v = Math.Max(0, 1 - (0.55 * ((dx * dx) + (dy * dy))));
+                        ovBg[(y * w) + x] = ((int)(20 * v) << 16) | ((int)(34 * v) << 8) | (int)(52 * v);
+                    }
+                }
+            }
+
+            var gw = w / 2;
+            var gh = h / 2;
+            var top = ovTone.Length - 1;
+            Parallel.For(0, h, y =>
+            {
+                var row = y * w;
+                var glowRow = Math.Min(gh - 1, y >> 1) * gw;
+                for (var x = 0; x < w; x++)
+                {
+                    var g = glowRow + Math.Min(gw - 1, x >> 1);
+                    var bg = ovBg[row + x];
+                    var r = ovTone[Math.Min(top, ((red[row + x] * 9) / 10) + glowR[g])] + ((bg >> 16) & 0xFF);
+                    var gr = ovTone[Math.Min(top, ((green[row + x] * 9) / 10) + glowG[g])] + ((bg >> 8) & 0xFF);
+                    var b = ovTone[Math.Min(top, ((blue[row + x] * 9) / 10) + glowB[g])] + (bg & 0xFF);
+                    pixels[row + x] = (255 << 24) | (Math.Min(255, r) << 16) | (Math.Min(255, gr) << 8) | Math.Min(255, b);
+                }
+            });
         }
 
         private void Line(int a, int b, int strength)
