@@ -791,7 +791,7 @@ namespace AnikiHelper.Services.Visualizer
             { 1.00, 0.55, 0.10 },   // orange
             { 1.00, 0.15, 0.20 },   // red
             { 1.00, 0.20, 0.90 },   // magenta
-            { 1.00, 0.90, 1.00 }    // white-hot
+            { 1.00, 0.60, 1.00 }    // hot pink-white (toned down so bass doesn't wash to white)
         };
 
         private void EnsureOval()
@@ -1138,8 +1138,8 @@ namespace AnikiHelper.Services.Visualizer
             Array.Clear(blue, 0, blue.Length);
 
             // Ghost layers (dim) first, then the main layer.
-            OvalMesh(0, 61);
-            OvalMesh(layer, 61);
+            OvalMesh(0, 30);   // reflections: half as opaque as before
+            OvalMesh(layer, 30);
             OvalMesh(2 * layer, 243);
 
             // Particles: drift outward from the centre, faster and streakier on bass.
@@ -1296,9 +1296,26 @@ namespace AnikiHelper.Services.Visualizer
                 {
                     var g = glowRow + Math.Min(gw - 1, x >> 1);
                     var bg = ovBg[row + x];
-                    var r = ovTone[Math.Min(top, ((red[row + x] * 9) / 10) + glowR[g])] + ((bg >> 16) & 0xFF);
-                    var gr = ovTone[Math.Min(top, ((green[row + x] * 9) / 10) + glowG[g])] + ((bg >> 8) & 0xFF);
-                    var b = ovTone[Math.Min(top, ((blue[row + x] * 9) / 10) + glowB[g])] + (bg & 0xFF);
+                    var lr = ((red[row + x] * 9) / 10) + glowR[g];
+                    var lgr = ((green[row + x] * 9) / 10) + glowG[g];
+                    var lb = ((blue[row + x] * 9) / 10) + glowB[g];
+
+                    // Colour-preserving tone curve: scale every channel by the curve of the
+                    // brightest one (keeps the hue when the bass piles light up), mixed 65/35 with
+                    // the per-channel curve so highlights still glow a little toward white.
+                    var m = Math.Max(lr, Math.Max(lgr, lb));
+                    int r = 0, gr = 0, b = 0;
+                    if (m > 0)
+                    {
+                        var tm = ovTone[Math.Min(top, m)];
+                        r = ((ovTone[Math.Min(top, lr)] * 35) + ((lr * tm / m) * 65)) / 100;
+                        gr = ((ovTone[Math.Min(top, lgr)] * 35) + ((lgr * tm / m) * 65)) / 100;
+                        b = ((ovTone[Math.Min(top, lb)] * 35) + ((lb * tm / m) * 65)) / 100;
+                    }
+
+                    r += (bg >> 16) & 0xFF;
+                    gr += (bg >> 8) & 0xFF;
+                    b += bg & 0xFF;
                     pixels[row + x] = (255 << 24) | (Math.Min(255, r) << 16) | (Math.Min(255, gr) << 8) | Math.Min(255, b);
                 }
             });
