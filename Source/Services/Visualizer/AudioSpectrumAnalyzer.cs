@@ -33,6 +33,16 @@ namespace AnikiHelper.Services.Visualizer
 
         /// <summary>Loudness against the loudest level heard recently (used for colour).</summary>
         public float ColourLoudness;
+
+        /// <summary>Number of linear FFT bins in <see cref="Spectrum"/>.</summary>
+        public const int SpectrumBins = 512;
+
+        /// <summary>
+        /// Raw linear spectrum like Unity's AudioSource.GetSpectrumData: a 4096-sample Blackman
+        /// FFT (about 11.7 Hz per bin at 48 kHz), magnitude divided by the window sum, refreshed
+        /// 50 times a second. Not re-levelled: loud low notes are far bigger than quiet highs.
+        /// </summary>
+        public readonly float[] Spectrum = new float[SpectrumBins];
     }
 
     /// <summary>
@@ -70,6 +80,18 @@ namespace AnikiHelper.Services.Visualizer
         private float onsetPeak = 0.05f;
         private float smoothOnset;
         private readonly float[] smoothBands = new float[AudioFrame.BandCount];
+
+        // Unity-style raw spectrum (see AudioFrame.Spectrum).
+        private const int LongFftLength = 4096;
+        private const int LongFftPower = 12;
+        private readonly float[] longRing = new float[LongFftLength];
+        private readonly Complex[] longFft = new Complex[LongFftLength];
+        private readonly float[] longWindow = new float[LongFftLength];
+        private readonly float[] latestSpectrum = new float[AudioFrame.SpectrumBins];
+        private float longWindowSum = 1;
+        private int longPosition;
+        private int samplesSinceLongFft;
+
         private int ringPosition;
         private int samplesSinceFft;
         private int sampleRate = 48000;
@@ -199,6 +221,16 @@ namespace AnikiHelper.Services.Visualizer
             {
                 bandPeaks[i] = 0.02f;
             }
+
+            double sum = 0;
+            for (var i = 0; i < LongFftLength; i++)
+            {
+                var a = 2 * Math.PI * i / (LongFftLength - 1);
+                longWindow[i] = (float)(0.42 - (0.5 * Math.Cos(a)) + (0.08 * Math.Cos(2 * a)));
+                sum += longWindow[i];
+            }
+
+            longWindowSum = (float)sum;
         }
 
         public bool IsRunning
@@ -444,6 +476,14 @@ namespace AnikiHelper.Services.Visualizer
                 ringPosition = (ringPosition + 1) % FftLength;
                 samplesSinceFft++;
 
+                longRing[longPosition] = sample;
+                longPosition = (longPosition + 1) % LongFftLength;
+                if (++samplesSinceLongFft >= Math.Max(1, sampleRate / 50))
+                {
+                    samplesSinceLongFft = 0;
+                    RunLongFft();
+                }
+
                 var low = (b0 * sample) + (b1 * x1) + (b2 * x2) - (a1 * y1) - (a2 * y2);
                 x2 = x1; x1 = sample; y2 = y1; y1 = low;
                 var square = low * low;
@@ -465,6 +505,28 @@ namespace AnikiHelper.Services.Visualizer
             {
                 samplesSinceFft = 0;
                 RunFft();
+            }
+        }
+
+        // 50 times a second, like Unity's FixedUpdate calling GetSpectrumData.
+        private void RunLongFft()
+        {
+            for (var i = 0; i < LongFftLength; i++)
+            {
+                longFft[i].X = longRing[(longPosition + i) % LongFftLength] * longWindow[i];
+                longFft[i].Y = 0;
+            }
+
+            // NAudio's forward FFT divides by the length; undo that and divide by the window sum
+            // instead, so a sine of amplitude A reads about A / 2 (as in Unity).
+            FastFourierTransform.FFT(true, LongFftPower, longFft);
+            var scale = LongFftLength / longWindowSum;
+            lock (sync)
+            {
+                for (var i = 0; i < AudioFrame.SpectrumBins; i++)
+                {
+                    latestSpectrum[i] = (float)Math.Sqrt((longFft[i].X * longFft[i].X) + (longFft[i].Y * longFft[i].Y)) * scale;
+                }
             }
         }
 
@@ -572,6 +634,18 @@ namespace AnikiHelper.Services.Visualizer
             }
 
             Array.Copy(smoothBands, frame.Bands, smoothBands.Length);
+            lock (sync)
+            {
+                if (silent)
+                {
+                    Array.Clear(frame.Spectrum, 0, frame.Spectrum.Length);
+                }
+                else
+                {
+                    Array.Copy(latestSpectrum, frame.Spectrum, latestSpectrum.Length);
+                }
+            }
+
             float timeBass;
             lock (sync)
             {

@@ -1556,6 +1556,927 @@ namespace AnikiHelper.Services.Visualizer
         }
     }
 
+    /// <summary>
+    /// "Geometric": port of nixonyh/UnityAudioVisualizer (sample scene settings). A glowing
+    /// geodesic sphere whose triangles each listen to one FFT bin (shuffled at random over the
+    /// surface) and spring out along their normals; low notes fling a few plates far out while
+    /// the rest shimmer. Particles stream off the moving plates (cyan -> blue -> magenta over
+    /// their life) and the sphere slowly tumbles. Software-rendered across all cores.
+    /// </summary>
+    internal sealed class GeometricEffect : VisualEffect
+    {
+        // Mesh + spring (AudioMeshVisualizer: power 1.1, scale 3, velocityMultiplier 0.8, 50 Hz).
+        private const int Subdivisions = 2;            // 320 triangles, as in the demo picture
+        private const double SpringStep = 0.02;
+        private const double Power = 1.1;
+        private const double Scale = 3.0;
+        private const double VelocityMultiplier = 0.8;
+
+        // Camera.
+        private const double CameraDistance = 2.9;
+        private const double FieldOfViewDegrees = 60;
+
+        // Particles (VFX graph: lifetime 1-3 s, drag 1, turbulence 0.05, MinDistance 0.1).
+        private const int Capacity = 40000;
+        private const double SpawnRate = 20000;
+        private const double MinDistance = 0.1;
+
+        private static readonly double[] Light = Normalize(-0.4, 0.6, -0.7);
+
+        private int count;
+        private double[] tx, ty, tz;       // 3 vertices per triangle (object space, radius 1)
+        private double[] nx, ny, nz;       // outward face normal
+        private double[] prevBand, bandVelocity, disp, dispStep;
+        private double stepAccumulator;
+        private double yaw, pitch;
+
+        // Per-frame world positions.
+        private double[] wx, wy, wz, wnx, wny, wnz, cz, cumulative;
+        private float[] sx, sy;
+        private int[] order;
+        private int frontCount;
+        private int[] fillColour;
+
+        private readonly double[] ppx = new double[Capacity], ppy = new double[Capacity], ppz = new double[Capacity];
+        private readonly double[] pvx = new double[Capacity], pvy = new double[Capacity], pvz = new double[Capacity];
+        private readonly double[] page = new double[Capacity], plife = new double[Capacity];
+        private readonly bool[] alive = new bool[Capacity];
+        private readonly float[] lx0 = new float[Capacity], ly0 = new float[Capacity], lx1 = new float[Capacity], ly1 = new float[Capacity];
+        private readonly int[] lr = new int[Capacity], lg = new int[Capacity], lb = new int[Capacity];
+        private double spawnAccumulator;
+        private double clock;
+        private readonly Random random = new Random(3);
+        private readonly int[] freeSlots = new int[Capacity];
+
+        // Buffers (fixed point: 256 = 1.0, may go above for bright wires).
+        private int width, height;
+        private int[] sphR, sphG, sphB, parR, parG, parB;
+        private int[] g1R, g1G, g1B, g2R, g2G, g2B, tmp1, tmp2;
+        private int[] pixels;
+        private int[] tone;
+        private WriteableBitmap bitmap;
+        private int[] stripStart, stripItems, stripCount;
+
+        public override string Name
+        {
+            get { return "Geometric"; }
+        }
+
+        private static double[] Normalize(double x, double y, double z)
+        {
+            var l = Math.Sqrt((x * x) + (y * y) + (z * z));
+            return new[] { x / l, y / l, z / l };
+        }
+
+        private void BuildMesh()
+        {
+            var t = (1 + Math.Sqrt(5)) / 2;
+            var verts = new List<double[]>
+            {
+                Normalize(-1, t, 0), Normalize(1, t, 0), Normalize(-1, -t, 0), Normalize(1, -t, 0),
+                Normalize(0, -1, t), Normalize(0, 1, t), Normalize(0, -1, -t), Normalize(0, 1, -t),
+                Normalize(t, 0, -1), Normalize(t, 0, 1), Normalize(-t, 0, -1), Normalize(-t, 0, 1)
+            };
+            var faces = new List<int[]>
+            {
+                new[] { 0, 11, 5 }, new[] { 0, 5, 1 }, new[] { 0, 1, 7 }, new[] { 0, 7, 10 }, new[] { 0, 10, 11 },
+                new[] { 1, 5, 9 }, new[] { 5, 11, 4 }, new[] { 11, 10, 2 }, new[] { 10, 7, 6 }, new[] { 7, 1, 8 },
+                new[] { 3, 9, 4 }, new[] { 3, 4, 2 }, new[] { 3, 2, 6 }, new[] { 3, 6, 8 }, new[] { 3, 8, 9 },
+                new[] { 4, 9, 5 }, new[] { 2, 4, 11 }, new[] { 6, 2, 10 }, new[] { 8, 6, 7 }, new[] { 9, 8, 1 }
+            };
+
+            for (var level = 0; level < Subdivisions; level++)
+            {
+                var cache = new Dictionary<long, int>();
+                Func<int, int, int> mid = (a, b) =>
+                {
+                    var key = ((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b);
+                    int index;
+                    if (!cache.TryGetValue(key, out index))
+                    {
+                        var va = verts[a];
+                        var vb = verts[b];
+                        verts.Add(Normalize(va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]));
+                        index = verts.Count - 1;
+                        cache[key] = index;
+                    }
+
+                    return index;
+                };
+
+                var next = new List<int[]>();
+                foreach (var f in faces)
+                {
+                    var ab = mid(f[0], f[1]);
+                    var bc = mid(f[1], f[2]);
+                    var ca = mid(f[2], f[0]);
+                    next.Add(new[] { f[0], ab, ca });
+                    next.Add(new[] { f[1], bc, ab });
+                    next.Add(new[] { f[2], ca, bc });
+                    next.Add(new[] { ab, bc, ca });
+                }
+
+                faces = next;
+            }
+
+            count = faces.Count;
+
+            // Unity shuffles which triangle listens to which bin.
+            var shuffle = new int[count];
+            for (var i = 0; i < count; i++)
+            {
+                shuffle[i] = i;
+            }
+
+            var rng = new Random(11);
+            for (var i = count - 1; i > 0; i--)
+            {
+                var j = rng.Next(i + 1);
+                var swap = shuffle[i];
+                shuffle[i] = shuffle[j];
+                shuffle[j] = swap;
+            }
+
+            tx = new double[count * 3];
+            ty = new double[count * 3];
+            tz = new double[count * 3];
+            nx = new double[count];
+            ny = new double[count];
+            nz = new double[count];
+            for (var i = 0; i < count; i++)
+            {
+                var f = faces[shuffle[i]];
+                for (var k = 0; k < 3; k++)
+                {
+                    tx[(i * 3) + k] = verts[f[k]][0];
+                    ty[(i * 3) + k] = verts[f[k]][1];
+                    tz[(i * 3) + k] = verts[f[k]][2];
+                }
+
+                var ux = tx[(i * 3) + 1] - tx[i * 3];
+                var uy = ty[(i * 3) + 1] - ty[i * 3];
+                var uz = tz[(i * 3) + 1] - tz[i * 3];
+                var vx = tx[(i * 3) + 2] - tx[i * 3];
+                var vy = ty[(i * 3) + 2] - ty[i * 3];
+                var vz = tz[(i * 3) + 2] - tz[i * 3];
+                var n = Normalize((uy * vz) - (uz * vy), (uz * vx) - (ux * vz), (ux * vy) - (uy * vx));
+                var cx = tx[i * 3] + tx[(i * 3) + 1] + tx[(i * 3) + 2];
+                var cy = ty[i * 3] + ty[(i * 3) + 1] + ty[(i * 3) + 2];
+                var cz2 = tz[i * 3] + tz[(i * 3) + 1] + tz[(i * 3) + 2];
+                var sign = (n[0] * cx) + (n[1] * cy) + (n[2] * cz2) < 0 ? -1 : 1;
+                nx[i] = n[0] * sign;
+                ny[i] = n[1] * sign;
+                nz[i] = n[2] * sign;
+            }
+
+            prevBand = new double[count];
+            bandVelocity = new double[count];
+            disp = new double[count];
+            dispStep = new double[count];
+            wx = new double[count * 3];
+            wy = new double[count * 3];
+            wz = new double[count * 3];
+            wnx = new double[count];
+            wny = new double[count];
+            wnz = new double[count];
+            cz = new double[count];
+            cumulative = new double[count];
+            sx = new float[count * 3];
+            sy = new float[count * 3];
+            order = new int[count];
+            fillColour = new int[count * 3];
+            for (var i = 0; i < Capacity; i++)
+            {
+                page[i] = 1;
+                plife[i] = 1;
+            }
+
+            tone = new int[8192];
+            for (var v = 0; v < tone.Length; v++)
+            {
+                tone[v] = (int)(255 * (1 - Math.Exp(-(v / 256.0) * 1.1)));
+            }
+        }
+
+        public override void Render(DrawingContext dc, Size size, AudioFrame audio, double time, double delta)
+        {
+            if (tx == null)
+            {
+                BuildMesh();
+            }
+
+            clock += delta;
+
+            // ---- spring, stepped at a fixed 50 Hz like Unity's FixedUpdate ----
+            stepAccumulator += delta;
+            var steps = 0;
+            while (stepAccumulator >= SpringStep && steps < 10)
+            {
+                stepAccumulator -= SpringStep;
+                steps++;
+                Array.Copy(prevBand, dispStep, count);
+                for (var i = 0; i < count; i++)
+                {
+                    var v = i < AudioFrame.SpectrumBins ? Math.Max(0f, audio.Spectrum[i]) : 0f;
+                    var band = Math.Pow(Math.Sqrt(v), Power) * Scale;
+                    bandVelocity[i] += band - prevBand[i];
+                    var magnitude = bandVelocity[i] * SpringStep;
+                    prevBand[i] += magnitude;
+                    bandVelocity[i] *= VelocityMultiplier;
+                }
+            }
+
+            if (stepAccumulator > SpringStep)
+            {
+                stepAccumulator = 0;
+            }
+
+            // Draw between the last two steps so motion is smooth at any refresh rate.
+            var alpha = stepAccumulator / SpringStep;
+            for (var i = 0; i < count; i++)
+            {
+                disp[i] = dispStep[i] + ((prevBand[i] - dispStep[i]) * alpha);
+            }
+
+            // ---- slow tumble (idleVelocity 0.5, -0.5 with damping 0.9 -> about 5 degrees/s) ----
+            yaw += 5 * Math.PI / 180 * delta;
+            pitch -= 5 * Math.PI / 180 * delta;
+            var ca = Math.Cos(yaw);
+            var sa = Math.Sin(yaw);
+            var cb = Math.Cos(pitch);
+            var sb = Math.Sin(pitch);
+
+            EnsureBuffers(size);
+            var w = width;
+            var h = height;
+            var focal = (h / 2.0) / Math.Tan(FieldOfViewDegrees / 2 * Math.PI / 180);
+            var centreX = w / 2.0;
+            var centreY = h / 2.0;
+
+            // ---- world positions, normals and screen positions ----
+            for (var i = 0; i < count; i++)
+            {
+                var d = disp[i];
+                Rotate(nx[i], ny[i], nz[i], ca, sa, cb, sb, out wnx[i], out wny[i], out wnz[i]);
+                double sumZ = 0;
+                for (var k = 0; k < 3; k++)
+                {
+                    var j = (i * 3) + k;
+                    Rotate(tx[j] + (nx[i] * d), ty[j] + (ny[i] * d), tz[j] + (nz[i] * d), ca, sa, cb, sb, out wx[j], out wy[j], out wz[j]);
+                    var z = Math.Max(0.05, wz[j] + CameraDistance);
+                    sx[j] = (float)(centreX + (wx[j] * focal / z));
+                    sy[j] = (float)(centreY - (wy[j] * focal / z));
+                    sumZ += wz[j];
+                }
+
+                cz[i] = sumZ / 3;
+            }
+
+            // Front faces only (opaque sphere, back faces culled), drawn far to near.
+            frontCount = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var cxw = (wx[i * 3] + wx[(i * 3) + 1] + wx[(i * 3) + 2]) / 3;
+                var cyw = (wy[i * 3] + wy[(i * 3) + 1] + wy[(i * 3) + 2]) / 3;
+                if ((wnx[i] * cxw) + (wny[i] * cyw) + (wnz[i] * (cz[i] + CameraDistance)) < 0)
+                {
+                    order[frontCount++] = i;
+                }
+
+                var shade = 0.45 + (0.55 * Math.Max(0, (wnx[i] * Light[0]) + (wny[i] * Light[1]) + (wnz[i] * Light[2])));
+                fillColour[i * 3] = 0;
+                fillColour[(i * 3) + 1] = (int)(0.085 * shade * 256);
+                fillColour[(i * 3) + 2] = (int)(0.12 * shade * 256);
+            }
+
+            Array.Sort(order, 0, frontCount, Comparer<int>.Create((a, b) => cz[b].CompareTo(cz[a])));
+
+            UpdateParticles(delta, focal, centreX, centreY);
+
+            DrawSphereAndParticles();
+            BuildGlow();
+            Compose();
+
+            bitmap.WritePixels(new Int32Rect(0, 0, w, h), pixels, w * 4, 0);
+            dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
+        }
+
+        private static void Rotate(double x, double y, double z, double ca, double sa, double cb, double sb, out double ox, out double oy, out double oz)
+        {
+            // Ry(yaw) then Rx(pitch).
+            var x1 = (ca * x) + (sa * z);
+            var z1 = (-sa * x) + (ca * z);
+            ox = x1;
+            oy = (cb * y) - (sb * z1);
+            oz = (sb * y) + (cb * z1);
+        }
+
+        private void UpdateParticles(double delta, double focal, double centreX, double centreY)
+        {
+            // Spawn: 70% off plates pushed out past MinDistance (weighted by how far), 30% anywhere.
+            double total = 0;
+            for (var i = 0; i < count; i++)
+            {
+                total += Math.Max(0, disp[i] - MinDistance);
+                cumulative[i] = total;
+            }
+
+            spawnAccumulator += SpawnRate * delta;
+            var spawn = (int)spawnAccumulator;
+            spawnAccumulator -= spawn;
+            var freeCount = 0;
+            for (var i = 0; i < Capacity && freeCount < spawn; i++)
+            {
+                if (!alive[i])
+                {
+                    freeSlots[freeCount++] = i;
+                }
+            }
+
+            for (var n = 0; n < freeCount; n++)
+            {
+                var slot = freeSlots[n];
+
+                int tri;
+                if (total > 1e-6 && random.NextDouble() < 0.7)
+                {
+                    var target = random.NextDouble() * total;
+                    var lo = 0;
+                    var hi = count - 1;
+                    while (lo < hi)
+                    {
+                        var m = (lo + hi) / 2;
+                        if (cumulative[m] < target) { lo = m + 1; } else { hi = m; }
+                    }
+
+                    tri = lo;
+                }
+                else
+                {
+                    tri = random.Next(count);
+                }
+
+                var u = random.NextDouble();
+                var v = random.NextDouble();
+                if (u + v > 1)
+                {
+                    u = 1 - u;
+                    v = 1 - v;
+                }
+
+                var j = tri * 3;
+                ppx[slot] = wx[j] + ((wx[j + 1] - wx[j]) * u) + ((wx[j + 2] - wx[j]) * v);
+                ppy[slot] = wy[j] + ((wy[j + 1] - wy[j]) * u) + ((wy[j + 2] - wy[j]) * v);
+                ppz[slot] = wz[j] + ((wz[j + 1] - wz[j]) * u) + ((wz[j + 2] - wz[j]) * v);
+                var plateSpeed = Math.Max(0, Math.Min(8, (prevBand[tri] - dispStep[tri]) / SpringStep));
+                var speed = (random.NextDouble() * 0.1) + 0.22 + (0.3 * plateSpeed);
+                pvx[slot] = wnx[tri] * speed;
+                pvy[slot] = wny[tri] * speed;
+                pvz[slot] = wnz[tri] * speed;
+                page[slot] = 0;
+                plife[slot] = 1 + (random.NextDouble() * 2);
+                alive[slot] = true;
+            }
+
+            // Move: light turbulence, drag 1. Then project each streak (hidden behind the sphere).
+            var drag = Math.Exp(-delta);
+            var t = clock;
+            var silhouette = focal / Math.Sqrt((CameraDistance * CameraDistance) - 1) * 1.02;
+            var sil2 = silhouette * silhouette;
+            Parallel.For(0, 64, chunk =>
+            {
+                var from = chunk * Capacity / 64;
+                var to = (chunk + 1) * Capacity / 64;
+                for (var i = from; i < to; i++)
+                {
+                    lr[i] = 0;
+                    if (!alive[i])
+                    {
+                        continue;
+                    }
+
+                    var x = ppx[i];
+                    var y = ppy[i];
+                    var z = ppz[i];
+                    const double f = 1.5;
+                    var ax = (Math.Sin((y * f * 2.1) + (t * 0.7)) + Math.Sin((z * f * 3.3) - (t * 0.5))) * 0.5;
+                    var ay = (Math.Sin((z * f * 1.7) + (t * 0.6)) + Math.Sin((x * f * 2.9) + (t * 0.4))) * 0.5;
+                    var az = (Math.Sin((x * f * 2.3) - (t * 0.8)) + Math.Sin((y * f * 3.1) + (t * 0.3))) * 0.5;
+                    pvx[i] = (pvx[i] + (ax * 0.05 * delta * 6)) * drag;
+                    pvy[i] = (pvy[i] + (ay * 0.05 * delta * 6)) * drag;
+                    pvz[i] = (pvz[i] + (az * 0.05 * delta * 6)) * drag;
+                    ppx[i] = x + (pvx[i] * delta);
+                    ppy[i] = y + (pvy[i] * delta);
+                    ppz[i] = z + (pvz[i] * delta);
+                    page[i] += delta;
+                    if (page[i] >= plife[i])
+                    {
+                        alive[i] = false;
+                        continue;
+                    }
+
+                    var depth = Math.Max(0.05, ppz[i] + CameraDistance);
+                    var hx = centreX + (ppx[i] * focal / depth);
+                    var hy = centreY - (ppy[i] * focal / depth);
+                    var ddx = hx - centreX;
+                    var ddy = hy - centreY;
+                    if (ppz[i] > 0 && (ddx * ddx) + (ddy * ddy) < sil2)
+                    {
+                        continue; // behind the sphere
+                    }
+
+                    var tailDepth = Math.Max(0.05, ppz[i] - (pvz[i] * 0.12) + CameraDistance);
+                    lx0[i] = (float)hx;
+                    ly0[i] = (float)hy;
+                    lx1[i] = (float)(centreX + ((ppx[i] - (pvx[i] * 0.12)) * focal / tailDepth));
+                    ly1[i] = (float)(centreY - ((ppy[i] - (pvy[i] * 0.12)) * focal / tailDepth));
+
+                    // Colour over life: cyan -> blue -> magenta; quick fade in, slow fade out.
+                    var life = page[i] / plife[i];
+                    double r, g, b;
+                    if (life < 0.5)
+                    {
+                        var k = life / 0.5;
+                        r = 0;
+                        g = 1 + ((0.23 - 1) * k);
+                        b = 1;
+                    }
+                    else
+                    {
+                        var k = (life - 0.5) / 0.5;
+                        r = 0.66 * k;
+                        g = 0.23 * (1 - k);
+                        b = 1;
+                    }
+
+                    var a = Math.Min(1, life * 12) * Math.Pow(1 - life, 0.25) * 1.4 * 256 * 0.8;
+                    lr[i] = 1 + (int)(r * a);
+                    lg[i] = (int)(g * a);
+                    lb[i] = (int)(b * a);
+                }
+            });
+        }
+
+        private void EnsureBuffers(Size size)
+        {
+            var maxWidth = Busy ? 1280 : 1920;
+            var scale = Math.Min(1.0, maxWidth / Math.Max(1.0, size.Width));
+            var w = Math.Max(16, (int)(size.Width * scale));
+            var h = Math.Max(16, (int)(size.Height * scale));
+            if (bitmap != null && w == width && h == height)
+            {
+                return;
+            }
+
+            width = w;
+            height = h;
+            sphR = new int[w * h];
+            sphG = new int[w * h];
+            sphB = new int[w * h];
+            parR = new int[w * h];
+            parG = new int[w * h];
+            parB = new int[w * h];
+            pixels = new int[w * h];
+            var half = (w / 2) * (h / 2);
+            g1R = new int[half];
+            g1G = new int[half];
+            g1B = new int[half];
+            tmp1 = new int[half];
+            var quarter = (w / 4) * (h / 4);
+            g2R = new int[quarter];
+            g2G = new int[quarter];
+            g2B = new int[quarter];
+            tmp2 = new int[quarter];
+            bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null);
+            RenderOptions.SetBitmapScalingMode(bitmap, BitmapScalingMode.Linear);
+        }
+
+        // ---------------- drawing (each core owns a strip of rows) ----------------
+
+        private void DrawSphereAndParticles()
+        {
+            var w = width;
+            var h = height;
+            var strips = Math.Max(1, Environment.ProcessorCount * 2);
+            var stripHeight = (h + strips - 1) / strips;
+            var lineWidth = 1.2 * w / 1280.0;
+            var wireR = (int)(0.25 * 1.45 * 256);
+            var wireG = (int)(1.0 * 1.45 * 256);
+            var wireB = (int)(0.92 * 1.45 * 256);
+            const int bgR = (int)(0.045 * 256), bgG = (int)(0.045 * 256), bgB = (int)(0.055 * 256);
+
+            // Bucket visible particle streaks by the strips they touch.
+            if (stripStart == null || stripStart.Length != strips + 1)
+            {
+                stripStart = new int[strips + 1];
+                stripCount = new int[strips];
+            }
+
+            Array.Clear(stripCount, 0, strips);
+            for (var i = 0; i < Capacity; i++)
+            {
+                if (lr[i] == 0)
+                {
+                    continue;
+                }
+
+                var s0 = Math.Max(0, Math.Min(strips - 1, (int)(Math.Min(ly0[i], ly1[i]) - 1) / stripHeight));
+                var s1 = Math.Max(0, Math.Min(strips - 1, (int)(Math.Max(ly0[i], ly1[i]) + 1) / stripHeight));
+                for (var s = s0; s <= s1; s++)
+                {
+                    stripCount[s]++;
+                }
+            }
+
+            stripStart[0] = 0;
+            for (var s = 0; s < strips; s++)
+            {
+                stripStart[s + 1] = stripStart[s] + stripCount[s];
+            }
+
+            if (stripItems == null || stripItems.Length < stripStart[strips])
+            {
+                stripItems = new int[Math.Max(1024, stripStart[strips] * 2)];
+            }
+
+            Array.Clear(stripCount, 0, strips);
+            for (var i = 0; i < Capacity; i++)
+            {
+                if (lr[i] == 0)
+                {
+                    continue;
+                }
+
+                var s0 = Math.Max(0, Math.Min(strips - 1, (int)(Math.Min(ly0[i], ly1[i]) - 1) / stripHeight));
+                var s1 = Math.Max(0, Math.Min(strips - 1, (int)(Math.Max(ly0[i], ly1[i]) + 1) / stripHeight));
+                for (var s = s0; s <= s1; s++)
+                {
+                    stripItems[stripStart[s] + stripCount[s]++] = i;
+                }
+            }
+
+            Parallel.For(0, strips, strip =>
+            {
+                var minY = strip * stripHeight;
+                var maxY = Math.Min(h, minY + stripHeight);
+                if (minY >= maxY)
+                {
+                    return;
+                }
+
+                for (var y = minY; y < maxY; y++)
+                {
+                    var row = y * w;
+                    for (var x = 0; x < w; x++)
+                    {
+                        sphR[row + x] = bgR;
+                        sphG[row + x] = bgG;
+                        sphB[row + x] = bgB;
+                        parR[row + x] = 0;
+                        parG[row + x] = 0;
+                        parB[row + x] = 0;
+                    }
+                }
+
+                // Sphere: far to near, each plate filled then outlined (opaque, so near plates cover far ones).
+                for (var o = 0; o < frontCount; o++)
+                {
+                    var i = order[o];
+                    var j = i * 3;
+                    FillTriangle(sx[j], sy[j], sx[j + 1], sy[j + 1], sx[j + 2], sy[j + 2],
+                        fillColour[j], fillColour[j + 1], fillColour[j + 2], minY, maxY);
+                    for (var k = 0; k < 3; k++)
+                    {
+                        var a = j + k;
+                        var b = j + ((k + 1) % 3);
+                        WireLine(sx[a], sy[a], sx[b], sy[b], lineWidth, wireR, wireG, wireB, minY, maxY);
+                    }
+                }
+
+                // Particle streaks, additive.
+                for (var n = stripStart[strip]; n < stripStart[strip + 1]; n++)
+                {
+                    var i = stripItems[n];
+                    AddLine(lx0[i], ly0[i], lx1[i], ly1[i], lr[i] - 1, lg[i], lb[i], minY, maxY);
+                }
+            });
+        }
+
+        private void FillTriangle(float x0, float y0, float x1, float y1, float x2, float y2, int r, int g, int b, int minY, int maxY)
+        {
+            var top = Math.Max(minY, (int)Math.Ceiling(Math.Min(y0, Math.Min(y1, y2)) - 0.5));
+            var bottom = Math.Min(maxY - 1, (int)Math.Floor(Math.Max(y0, Math.Max(y1, y2)) - 0.5));
+            var w = width;
+            for (var y = top; y <= bottom; y++)
+            {
+                var yc = y + 0.5f;
+                var left = float.MaxValue;
+                var right = float.MinValue;
+                EdgeSpan(x0, y0, x1, y1, yc, ref left, ref right);
+                EdgeSpan(x1, y1, x2, y2, yc, ref left, ref right);
+                EdgeSpan(x2, y2, x0, y0, yc, ref left, ref right);
+                if (left > right)
+                {
+                    continue;
+                }
+
+                var xs = Math.Max(0, (int)Math.Ceiling(left - 0.5f));
+                var xe = Math.Min(w - 1, (int)Math.Floor(right - 0.5f));
+                var row = y * w;
+                for (var x = xs; x <= xe; x++)
+                {
+                    sphR[row + x] = r;
+                    sphG[row + x] = g;
+                    sphB[row + x] = b;
+                }
+            }
+        }
+
+        private static void EdgeSpan(float xa, float ya, float xb, float yb, float y, ref float left, ref float right)
+        {
+            if ((y < ya && y < yb) || (y > ya && y > yb) || ya == yb)
+            {
+                return;
+            }
+
+            var x = xa + ((xb - xa) * (y - ya) / (yb - ya));
+            if (x < left) { left = x; }
+            if (x > right) { right = x; }
+        }
+
+        // Anti-aliased wire of a given width, blended over the plate (opaque look).
+        private void WireLine(float x0, float y0, float x1, float y1, double lineWidth, int r, int g, int b, int minY, int maxY)
+        {
+            var w = width;
+            var half = lineWidth / 2;
+            var top = Math.Max(minY, (int)Math.Floor(Math.Min(y0, y1) - half - 1));
+            var bottom = Math.Min(maxY - 1, (int)Math.Ceiling(Math.Max(y0, y1) + half + 1));
+            if (top > bottom)
+            {
+                return;
+            }
+
+            double dx = x1 - x0;
+            double dy = y1 - y0;
+            var len2 = (dx * dx) + (dy * dy);
+            if (len2 < 1e-6)
+            {
+                return;
+            }
+
+            var len = Math.Sqrt(len2);
+            for (var y = top; y <= bottom; y++)
+            {
+                var yc = y + 0.5;
+                double xs, xe;
+                if (Math.Abs(dy) > 1e-3)
+                {
+                    var tt = (yc - y0) / dy;
+                    var xAt = x0 + (dx * tt);
+                    var spread = (half + 1) * len / Math.Abs(dy);
+                    xs = Math.Max(Math.Min(x0, x1) - half - 1, xAt - spread);
+                    xe = Math.Min(Math.Max(x0, x1) + half + 1, xAt + spread);
+                }
+                else
+                {
+                    xs = Math.Min(x0, x1) - half - 1;
+                    xe = Math.Max(x0, x1) + half + 1;
+                }
+
+                var xa = Math.Max(0, (int)Math.Floor(xs));
+                var xb = Math.Min(w - 1, (int)Math.Ceiling(xe));
+                var row = y * w;
+                for (var x = xa; x <= xb; x++)
+                {
+                    var px = x + 0.5 - x0;
+                    var py = yc - y0;
+                    var t = Math.Max(0, Math.Min(1, ((px * dx) + (py * dy)) / len2));
+                    var ex = px - (dx * t);
+                    var ey = py - (dy * t);
+                    var dist = Math.Sqrt((ex * ex) + (ey * ey));
+                    var cover = half + 0.5 - dist;
+                    if (cover <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (cover > 1)
+                    {
+                        cover = 1;
+                    }
+
+                    var p = row + x;
+                    sphR[p] += (int)((r - sphR[p]) * cover);
+                    sphG[p] += (int)((g - sphG[p]) * cover);
+                    sphB[p] += (int)((b - sphB[p]) * cover);
+                }
+            }
+        }
+
+        // Xiaolin Wu line, additive, clipped to the strip's rows.
+        private void AddLine(float x0, float y0, float x1, float y1, int cr, int cg, int cb, int minY, int maxY)
+        {
+            var w = width;
+            var dx = x1 - x0;
+            var dy = y1 - y0;
+            if (Math.Abs(dx) < 1f && Math.Abs(dy) < 1f)
+            {
+                // A dot (moving toward the camera).
+                var ix = (int)x0;
+                var iy = (int)y0;
+                if (ix >= 0 && ix < w && iy >= minY && iy < maxY)
+                {
+                    var p = (iy * w) + ix;
+                    parR[p] += cr;
+                    parG[p] += cg;
+                    parB[p] += cb;
+                }
+
+                return;
+            }
+
+            if (Math.Abs(dx) >= Math.Abs(dy))
+            {
+                if (x1 < x0)
+                {
+                    var t0 = x0; x0 = x1; x1 = t0;
+                    var t1 = y0; y0 = y1; y1 = t1;
+                }
+
+                var gradient = (y1 - y0) / (x1 - x0);
+                var xs = Math.Max(0, (int)Math.Ceiling(x0));
+                var xe = Math.Min(w - 1, (int)Math.Floor(x1));
+                var yy = y0 + (gradient * (xs - x0));
+                for (var x = xs; x <= xe; x++, yy += gradient)
+                {
+                    var iy = (int)Math.Floor(yy);
+                    var f = yy - iy;
+                    if (iy >= minY && iy < maxY)
+                    {
+                        var p = (iy * w) + x;
+                        parR[p] += (int)(cr * (1 - f));
+                        parG[p] += (int)(cg * (1 - f));
+                        parB[p] += (int)(cb * (1 - f));
+                    }
+
+                    if (iy + 1 >= minY && iy + 1 < maxY)
+                    {
+                        var p = ((iy + 1) * w) + x;
+                        parR[p] += (int)(cr * f);
+                        parG[p] += (int)(cg * f);
+                        parB[p] += (int)(cb * f);
+                    }
+                }
+            }
+            else
+            {
+                if (y1 < y0)
+                {
+                    var t0 = x0; x0 = x1; x1 = t0;
+                    var t1 = y0; y0 = y1; y1 = t1;
+                }
+
+                var gradient = (x1 - x0) / (y1 - y0);
+                var ys = Math.Max(minY, (int)Math.Ceiling(y0));
+                var ye = Math.Min(maxY - 1, (int)Math.Floor(y1));
+                var xx = x0 + (gradient * (ys - y0));
+                for (var y = ys; y <= ye; y++, xx += gradient)
+                {
+                    var ix = (int)Math.Floor(xx);
+                    var f = xx - ix;
+                    var row = y * w;
+                    if (ix >= 0 && ix < w)
+                    {
+                        parR[row + ix] += (int)(cr * (1 - f));
+                        parG[row + ix] += (int)(cg * (1 - f));
+                        parB[row + ix] += (int)(cb * (1 - f));
+                    }
+
+                    if (ix + 1 >= 0 && ix + 1 < w)
+                    {
+                        parR[row + ix + 1] += (int)(cr * f);
+                        parG[row + ix + 1] += (int)(cg * f);
+                        parB[row + ix + 1] += (int)(cb * f);
+                    }
+                }
+            }
+        }
+
+        // ---------------- bloom + tone curve ----------------
+
+        private void BuildGlow()
+        {
+            Downsample(sphR, parR, g1R, 2);
+            Downsample(sphG, parG, g1G, 2);
+            Downsample(sphB, parB, g1B, 2);
+            Downsample(sphR, parR, g2R, 4);
+            Downsample(sphG, parG, g2G, 4);
+            Downsample(sphB, parB, g2B, 4);
+            var hw = width / 2;
+            var hh = height / 2;
+            var qw = width / 4;
+            var qh = height / 4;
+            foreach (var g in new[] { g1R, g1G, g1B })
+            {
+                BoxBlur(g, tmp1, hw, hh, 2);
+            }
+
+            foreach (var g in new[] { g2R, g2G, g2B })
+            {
+                BoxBlur(g, tmp2, qw, qh, 4);
+            }
+        }
+
+        private void Downsample(int[] a, int[] b, int[] target, int factor)
+        {
+            var w = width;
+            var tw = width / factor;
+            var th = height / factor;
+            var area = factor * factor;
+            Parallel.For(0, th, gy =>
+            {
+                for (var gx = 0; gx < tw; gx++)
+                {
+                    var sum = 0;
+                    for (var yy = 0; yy < factor; yy++)
+                    {
+                        var row = (((gy * factor) + yy) * w) + (gx * factor);
+                        for (var xx = 0; xx < factor; xx++)
+                        {
+                            sum += a[row + xx] + b[row + xx];
+                        }
+                    }
+
+                    target[(gy * tw) + gx] = sum / area;
+                }
+            });
+        }
+
+        // Two passes each way of a box blur (close to a gaussian).
+        private static void BoxBlur(int[] data, int[] temp, int w, int h, int radius)
+        {
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var span = (radius * 2) + 1;
+                Parallel.For(0, h, y =>
+                {
+                    var row = y * w;
+                    var sum = 0;
+                    for (var x = -radius; x <= radius; x++)
+                    {
+                        sum += data[row + Math.Max(0, Math.Min(w - 1, x))];
+                    }
+
+                    for (var x = 0; x < w; x++)
+                    {
+                        temp[row + x] = sum / span;
+                        sum += data[row + Math.Min(w - 1, x + radius + 1)] - data[row + Math.Max(0, x - radius)];
+                    }
+                });
+                Parallel.For(0, w, x =>
+                {
+                    var sum = 0;
+                    for (var y = -radius; y <= radius; y++)
+                    {
+                        sum += temp[(Math.Max(0, Math.Min(h - 1, y)) * w) + x];
+                    }
+
+                    for (var y = 0; y < h; y++)
+                    {
+                        data[(y * w) + x] = sum / span;
+                        sum += temp[(Math.Min(h - 1, y + radius + 1) * w) + x] - temp[(Math.Max(0, y - radius) * w) + x];
+                    }
+                });
+            }
+        }
+
+        private void Compose()
+        {
+            var w = width;
+            var hw = width / 2;
+            var hh = height / 2;
+            var qw = width / 4;
+            var qh = height / 4;
+            var top = tone.Length - 1;
+            Parallel.For(0, height, y =>
+            {
+                var row = y * w;
+                var r1 = Math.Min(hh - 1, y >> 1) * hw;
+                var r2 = Math.Min(qh - 1, y >> 2) * qw;
+                for (var x = 0; x < w; x++)
+                {
+                    var p = row + x;
+                    var a = r1 + Math.Min(hw - 1, x >> 1);
+                    var b = r2 + Math.Min(qw - 1, x >> 2);
+                    var r = sphR[p] + parR[p] + ((g1R[a] * 7) / 10) + ((g2R[b] * 45) / 100);
+                    var g = sphG[p] + parG[p] + ((g1G[a] * 7) / 10) + ((g2G[b] * 45) / 100);
+                    var bl = sphB[p] + parB[p] + ((g1B[a] * 7) / 10) + ((g2B[b] * 45) / 100);
+                    pixels[p] = (255 << 24) | (tone[Math.Min(top, r)] << 16) | (tone[Math.Min(top, g)] << 8) | tone[Math.Min(top, bl)];
+                }
+            });
+        }
+    }
+
     internal sealed class MeshGridEffect : VisualEffect
     {
         private const int Columns = 161;

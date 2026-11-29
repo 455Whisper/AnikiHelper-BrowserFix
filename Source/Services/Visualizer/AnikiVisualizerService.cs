@@ -50,6 +50,7 @@ namespace AnikiHelper.Services.Visualizer
         {
             new MeshGridEffect(),
             new RippleEffect(),
+            new GeometricEffect(),
             new DotGridEffect(),
             new ParticleEffect()
         };
