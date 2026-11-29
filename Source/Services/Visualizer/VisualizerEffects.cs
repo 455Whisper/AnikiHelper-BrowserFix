@@ -1598,6 +1598,8 @@ namespace AnikiHelper.Services.Visualizer
         private const double SpawnRate = 20000;
         private const double PassiveRate = 2500;     // anywhere on the sphere, drifting outward
         private const double PassiveBrightness = 0.5;
+        private const double InwardRate = 13000;     // off moving plates, flying inward
+        private const double InwardBrightness = 0.7;
 
         private static readonly double[] Light = Normalize(-0.4, 0.6, -0.7);
 
@@ -2051,7 +2053,7 @@ namespace AnikiHelper.Services.Visualizer
             passiveAccumulator += PassiveRate * delta;
             var passiveSpawn = (int)passiveAccumulator;
             passiveAccumulator -= passiveSpawn;
-            spawnAccumulator += (SpawnRate - PassiveRate) * delta;
+            spawnAccumulator += InwardRate * delta;
             var activeSpawn = (int)spawnAccumulator;
             spawnAccumulator -= activeSpawn;
             if (total <= 1e-6)
@@ -2194,7 +2196,7 @@ namespace AnikiHelper.Services.Visualizer
                         b = 1;
                     }
 
-                    var a = Math.Min(1, life * 12) * Math.Pow(1 - life, 0.25) * 1.4 * 256 * 0.8 * (passive[i] ? PassiveBrightness : 1);
+                    var a = Math.Min(1, life * 12) * Math.Pow(1 - life, 0.25) * 1.4 * 256 * 0.8 * (passive[i] ? PassiveBrightness : InwardBrightness);
                     lr[i] = 1 + (int)(r * a);
                     lg[i] = (int)(g * a);
                     lb[i] = (int)(b * a);
