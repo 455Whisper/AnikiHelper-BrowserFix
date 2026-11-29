@@ -1615,10 +1615,15 @@ namespace AnikiHelper.Services.Visualizer
         private double[] bandLow, bandHigh;   // each triangle's slice, in spectrum bins
         private float bandBinHz;
 
-        // Each triangle also tracks its own slice's loud peak and quiet floor (log10 units), so
-        // quiet slices still move visibly: target = max(Unity push, Lift * level in own range).
-        private const double Lift = 0.5;
-        private double[] levelPeak, levelFloor;
+        // Each piece also tracks its own slice's loud peak and quiet floor (log10 units) for a
+        // gentle lift: own = max(Unity push, Lift * level in own range). Peaks stay raw (Unity
+        // push); pieces around a peak are dragged up by a share of it instead:
+        // target = max(own, Drag1 * highest touching piece, Drag2 * highest piece one ring out).
+        private const double Lift = 0.2;
+        private const double Drag1 = 0.5;
+        private const double Drag2 = 0.25;
+        private double[] levelPeak, levelFloor, ownTarget;
+        private int[] ring1Start, ring1, ring2Start, ring2;
         private double[] tx, ty, tz;       // 3 vertices per triangle (object space, radius 1)
         private double[] nx, ny, nz;       // outward face normal
         private double[] prevBand, bandVelocity, disp, dispStep;
@@ -1836,6 +1841,8 @@ namespace AnikiHelper.Services.Visualizer
                 nz[i] = n[2] * sign;
             }
 
+            BuildNeighbours();
+            ownTarget = new double[count];
             levelPeak = new double[count];
             levelFloor = new double[count];
             for (var i = 0; i < count; i++)
@@ -1901,7 +1908,23 @@ namespace AnikiHelper.Services.Visualizer
                     levelFloor[i] = l < levelFloor[i] ? l : levelFloor[i] + ((l - levelFloor[i]) * floorRise);
                     var within = (l - levelFloor[i]) / Math.Max(levelPeak[i] - levelFloor[i], 0.6);
                     var level = Math.Pow(Math.Max(0, Math.Min(1, (within - 0.25) / 0.75)), 1.3);
-                    var band = Math.Max(Math.Pow(Math.Sqrt(v), Power) * Scale, Lift * level);
+                    ownTarget[i] = Math.Max(Math.Pow(Math.Sqrt(v), Power) * Scale, Lift * level);
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    double near1 = 0, near2 = 0;
+                    for (var k = ring1Start[i]; k < ring1Start[i + 1]; k++)
+                    {
+                        near1 = Math.Max(near1, ownTarget[ring1[k]]);
+                    }
+
+                    for (var k = ring2Start[i]; k < ring2Start[i + 1]; k++)
+                    {
+                        near2 = Math.Max(near2, ownTarget[ring2[k]]);
+                    }
+
+                    var band = Math.Max(ownTarget[i], Math.Max(Drag1 * near1, Drag2 * near2));
                     bandVelocity[i] += band - prevBand[i];
                     var magnitude = bandVelocity[i] * SpringStep;
                     prevBand[i] += magnitude;
@@ -1982,6 +2005,76 @@ namespace AnikiHelper.Services.Visualizer
 
             bitmap.WritePixels(new Int32Rect(0, 0, w, h), pixels, w * 4, 0);
             dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
+        }
+
+        // Neighbours: pieces sharing a corner (ring 1), and their neighbours (ring 2).
+        private void BuildNeighbours()
+        {
+            var byCorner = new Dictionary<string, List<int>>();
+            for (var i = 0; i < count; i++)
+            {
+                for (var k = 0; k < 3; k++)
+                {
+                    var j = (i * 3) + k;
+                    var key = Math.Round(tx[j], 5).ToString("R") + "," + Math.Round(ty[j], 5).ToString("R") + "," + Math.Round(tz[j], 5).ToString("R");
+                    List<int> list;
+                    if (!byCorner.TryGetValue(key, out list))
+                    {
+                        list = new List<int>();
+                        byCorner[key] = list;
+                    }
+
+                    if (!list.Contains(i))
+                    {
+                        list.Add(i);
+                    }
+                }
+            }
+
+            var first = new HashSet<int>[count];
+            for (var i = 0; i < count; i++)
+            {
+                first[i] = new HashSet<int>();
+            }
+
+            foreach (var list in byCorner.Values)
+            {
+                foreach (var a in list)
+                {
+                    foreach (var b in list)
+                    {
+                        if (a != b)
+                        {
+                            first[a].Add(b);
+                        }
+                    }
+                }
+            }
+
+            var r1 = new List<int>();
+            var r2 = new List<int>();
+            ring1Start = new int[count + 1];
+            ring2Start = new int[count + 1];
+            for (var i = 0; i < count; i++)
+            {
+                ring1Start[i] = r1.Count;
+                ring2Start[i] = r2.Count;
+                r1.AddRange(first[i]);
+                var second = new HashSet<int>();
+                foreach (var j in first[i])
+                {
+                    second.UnionWith(first[j]);
+                }
+
+                second.ExceptWith(first[i]);
+                second.Remove(i);
+                r2.AddRange(second);
+            }
+
+            ring1Start[count] = r1.Count;
+            ring2Start[count] = r2.Count;
+            ring1 = r1.ToArray();
+            ring2 = r2.ToArray();
         }
 
         // Mel-spaced slices from 40 Hz to 16 kHz (few for the bass, most for vocals and highs),
