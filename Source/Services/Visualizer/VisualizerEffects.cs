@@ -1605,6 +1605,11 @@ namespace AnikiHelper.Services.Visualizer
         private int count;
         private double[] bandLow, bandHigh;   // each triangle's slice, in spectrum bins
         private float bandBinHz;
+
+        // Each triangle also tracks its own slice's loud peak and quiet floor (log10 units), so
+        // quiet slices still move visibly: target = max(Unity push, Lift * level in own range).
+        private const double Lift = 0.5;
+        private double[] levelPeak, levelFloor;
         private double[] tx, ty, tz;       // 3 vertices per triangle (object space, radius 1)
         private double[] nx, ny, nz;       // outward face normal
         private double[] prevBand, bandVelocity, disp, dispStep;
@@ -1750,6 +1755,14 @@ namespace AnikiHelper.Services.Visualizer
                 nz[i] = n[2] * sign;
             }
 
+            levelPeak = new double[count];
+            levelFloor = new double[count];
+            for (var i = 0; i < count; i++)
+            {
+                levelPeak[i] = -7;
+                levelFloor[i] = -2;
+            }
+
             prevBand = new double[count];
             bandVelocity = new double[count];
             disp = new double[count];
@@ -1797,10 +1810,17 @@ namespace AnikiHelper.Services.Visualizer
                 steps++;
                 Array.Copy(prevBand, dispStep, count);
                 EnsureBandSlices(audio.SpectrumBinHz);
+                var peakDecay = Math.Exp(-SpringStep / 3.0);
+                var floorRise = 1 - Math.Exp(-SpringStep / 1.5);
                 for (var i = 0; i < count; i++)
                 {
                     var v = SliceLevel(audio.Spectrum, bandLow[i], bandHigh[i]);
-                    var band = Math.Pow(Math.Sqrt(v), Power) * Scale;
+                    var l = Math.Log10(v + 1e-7);
+                    levelPeak[i] = Math.Max(l, levelFloor[i] + ((levelPeak[i] - levelFloor[i]) * peakDecay));
+                    levelFloor[i] = l < levelFloor[i] ? l : levelFloor[i] + ((l - levelFloor[i]) * floorRise);
+                    var within = (l - levelFloor[i]) / Math.Max(levelPeak[i] - levelFloor[i], 0.6);
+                    var level = Math.Pow(Math.Max(0, Math.Min(1, (within - 0.25) / 0.75)), 1.3);
+                    var band = Math.Max(Math.Pow(Math.Sqrt(v), Power) * Scale, Lift * level);
                     bandVelocity[i] += band - prevBand[i];
                     var magnitude = bandVelocity[i] * SpringStep;
                     prevBand[i] += magnitude;
