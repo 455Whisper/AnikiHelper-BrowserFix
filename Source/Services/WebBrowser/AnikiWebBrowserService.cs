@@ -2800,22 +2800,72 @@ namespace AnikiHelper.Services.WebBrowser
             strayWindowTimer.Start();
         }
 
-        private void CloseStrayBrowserWindows()
+        private HashSet<uint> engineProcessIds = new HashSet<uint>();
+        private DateTime engineProcessScanUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// Every browser-engine process (msedgewebview2.exe) that belongs to Aniki's browser,
+        /// recognised by our profile folder on its command line. Extension pages can run in their
+        /// own engine process, not just the main one.
+        /// </summary>
+        private HashSet<uint> GetEngineProcessIds()
         {
-            if (windowHost == null || strayWindowProcessId == 0)
+            if ((DateTime.UtcNow - engineProcessScanUtc).TotalSeconds < 5)
             {
-                strayWindowTimer?.Stop();
-                return;
+                return engineProcessIds;
+            }
+
+            engineProcessScanUtc = DateTime.UtcNow;
+            var ids = new HashSet<uint>();
+            if (strayWindowProcessId != 0)
+            {
+                ids.Add(strayWindowProcessId);
             }
 
             try
             {
-                var pid = strayWindowProcessId;
+                var marker = (userDataFolder ?? string.Empty).TrimEnd('\\');
+                using (var searcher = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'msedgewebview2.exe'"))
+                {
+                    foreach (System.Management.ManagementObject process in searcher.Get())
+                    {
+                        using (process)
+                        {
+                            var line = process["CommandLine"] as string;
+                            if (!string.IsNullOrEmpty(marker) && line != null &&
+                                line.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                ids.Add(Convert.ToUInt32(process["ProcessId"]));
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog("[AnikiHelper][WebBrowser] Engine process scan failed: " + ex.Message);
+            }
+
+            engineProcessIds = ids;
+            return ids;
+        }
+
+        private void CloseStrayBrowserWindows()
+        {
+            try
+            {
+                var ids = GetEngineProcessIds();
+                if (ids.Count == 0)
+                {
+                    return;
+                }
+
                 EnumWindows((hWnd, l) =>
                 {
                     uint owner;
                     GetWindowThreadProcessId(hWnd, out owner);
-                    if (owner != pid || !IsWindowVisible(hWnd))
+                    if (!ids.Contains(owner) || !IsWindowVisible(hWnd))
                     {
                         return true;
                     }
@@ -2829,7 +2879,7 @@ namespace AnikiHelper.Services.WebBrowser
 
                     var title = new System.Text.StringBuilder(256);
                     GetWindowTextW(hWnd, title, title.Capacity);
-                    logger?.Info("[AnikiHelper][WebBrowser] Closed stray browser window '" + title + "' (" + cls + ").");
+                    logger?.Info("[AnikiHelper][WebBrowser] Closed stray browser window '" + title + "' (" + cls + ", process " + owner + ").");
                     PostMessageW(hWnd, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
                     return true;
                 }, IntPtr.Zero);

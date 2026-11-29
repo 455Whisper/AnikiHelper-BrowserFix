@@ -23,7 +23,7 @@ namespace AnikiHelper.Services.WebBrowser
     {
         private const string SsdpAddress = "239.255.255.250";
         private const int SsdpPort = 1900;
-        private const int HttpPort = 56789;
+        private int HttpPort = 56789;
         private const string DialSt = "urn:dial-multiscreen-org:service:dial:1";
 
         private readonly ILogger logger;
@@ -52,8 +52,22 @@ namespace AnikiHelper.Services.WebBrowser
         {
             try
             {
-                http = new TcpListener(IPAddress.Any, HttpPort);
-                http.Start();
+                // If the port is still held (e.g. a previous Playnite that hasn't fully exited),
+                // try the next few.
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        http = new TcpListener(IPAddress.Any, 56789 + attempt);
+                        http.Start();
+                        HttpPort = 56789 + attempt;
+                        break;
+                    }
+                    catch (SocketException) when (attempt < 10)
+                    {
+                    }
+                }
+
                 Task.Run(() => HttpLoopAsync(cancel.Token));
 
                 ssdp = new UdpClient();
