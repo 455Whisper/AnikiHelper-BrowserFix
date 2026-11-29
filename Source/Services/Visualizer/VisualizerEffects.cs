@@ -1960,7 +1960,8 @@ namespace AnikiHelper.Services.Visualizer
 
         private void UpdateParticles(double delta, double focal, double centreX, double centreY)
         {
-            // Spawn: 85% off plates moving outward right now (the faster, the more), 15% anywhere.
+            // Spawn: 85% off plates moving outward right now (the faster, the more; these fly
+            // inward), 15% anywhere (these drift outward).
             double total = 0;
             for (var i = 0; i < count; i++)
             {
@@ -1986,7 +1987,8 @@ namespace AnikiHelper.Services.Visualizer
                 var slot = freeSlots[n];
 
                 int tri;
-                if (total > 1e-6 && random.NextDouble() < 0.85)
+                var fromMovingPlate = total > 1e-6 && random.NextDouble() < 0.85;
+                if (fromMovingPlate)
                 {
                     var target = random.NextDouble() * total;
                     var lo = 0;
@@ -2018,6 +2020,13 @@ namespace AnikiHelper.Services.Visualizer
                 ppz[slot] = wz[j] + ((wz[j + 1] - wz[j]) * u) + ((wz[j + 2] - wz[j]) * v);
                 var plateSpeed = Math.Max(0, Math.Min(8, (prevBand[tri] - dispStep[tri]) / SpringStep));
                 var speed = (random.NextDouble() * 0.1) + 0.22 + (0.3 * plateSpeed);
+                if (fromMovingPlate)
+                {
+                    // Particles from moving plates head inward, easing to a stop before the
+                    // centre (with drag 1 a particle travels about its starting speed).
+                    speed = -Math.Min(speed, 0.85 + disp[tri]);
+                }
+
                 pvx[slot] = wnx[tri] * speed;
                 pvy[slot] = wny[tri] * speed;
                 pvz[slot] = wnz[tri] * speed;
