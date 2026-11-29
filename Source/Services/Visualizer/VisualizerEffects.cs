@@ -1575,9 +1575,9 @@ namespace AnikiHelper.Services.Visualizer
 
     /// <summary>
     /// "Geometric": port of nixonyh/UnityAudioVisualizer (sample scene settings). A glowing
-    /// geodesic sphere whose triangles each listen to one FFT bin (shuffled at random over the
-    /// surface) and spring out along their normals; low notes fling a few plates far out while
-    /// the rest shimmer. Particles stream off the moving plates (cyan -> blue -> magenta over
+    /// geodesic sphere whose triangles each listen to their own slice of 40 Hz - 16 kHz (mel
+    /// spaced, shuffled at random over the surface) and spring out along their normals; low
+    /// notes fling a few plates far out while vocals and highs keep the rest moving. Particles stream off the moving plates (cyan -> blue -> magenta over
     /// their life) and the sphere slowly tumbles. Software-rendered across all cores.
     /// </summary>
     internal sealed class GeometricEffect : VisualEffect
@@ -1593,14 +1593,18 @@ namespace AnikiHelper.Services.Visualizer
         private const double CameraDistance = 2.9;
         private const double FieldOfViewDegrees = 60;
 
-        // Particles (VFX graph: lifetime 1-3 s, drag 1, turbulence 0.05, MinDistance 0.1).
+        // Particles (VFX graph: lifetime 1-3 s, drag 1, turbulence 0.05).
         private const int Capacity = 40000;
         private const double SpawnRate = 20000;
-        private const double MinDistance = 0.1;
 
         private static readonly double[] Light = Normalize(-0.4, 0.6, -0.7);
 
+        private const double LowHz = 40;
+        private const double HighHz = 16000;
+
         private int count;
+        private double[] bandLow, bandHigh;   // each triangle's slice, in spectrum bins
+        private float bandBinHz;
         private double[] tx, ty, tz;       // 3 vertices per triangle (object space, radius 1)
         private double[] nx, ny, nz;       // outward face normal
         private double[] prevBand, bandVelocity, disp, dispStep;
@@ -1792,9 +1796,10 @@ namespace AnikiHelper.Services.Visualizer
                 stepAccumulator -= SpringStep;
                 steps++;
                 Array.Copy(prevBand, dispStep, count);
+                EnsureBandSlices(audio.SpectrumBinHz);
                 for (var i = 0; i < count; i++)
                 {
-                    var v = i < AudioFrame.SpectrumBins ? Math.Max(0f, audio.Spectrum[i]) : 0f;
+                    var v = SliceLevel(audio.Spectrum, bandLow[i], bandHigh[i]);
                     var band = Math.Pow(Math.Sqrt(v), Power) * Scale;
                     bandVelocity[i] += band - prevBand[i];
                     var magnitude = bandVelocity[i] * SpringStep;
@@ -1878,6 +1883,51 @@ namespace AnikiHelper.Services.Visualizer
             dc.DrawImage(bitmap, new Rect(0, 0, size.Width, size.Height));
         }
 
+        // Mel-spaced slices from 40 Hz to 16 kHz: few for the bass, most for vocals and highs.
+        private void EnsureBandSlices(float binHz)
+        {
+            if (bandLow != null && Math.Abs(binHz - bandBinHz) < 0.01f)
+            {
+                return;
+            }
+
+            bandBinHz = Math.Max(1f, binHz);
+            bandLow = new double[count];
+            bandHigh = new double[count];
+            var melLow = 2595 * Math.Log10(1 + (LowHz / 700));
+            var melHigh = 2595 * Math.Log10(1 + (HighHz / 700));
+            for (var i = 0; i < count; i++)
+            {
+                var m0 = melLow + ((melHigh - melLow) * i / count);
+                var m1 = melLow + ((melHigh - melLow) * (i + 1) / count);
+                bandLow[i] = 700 * (Math.Pow(10, m0 / 2595) - 1) / bandBinHz;
+                bandHigh[i] = 700 * (Math.Pow(10, m1 / 2595) - 1) / bandBinHz;
+            }
+        }
+
+        // Sum of the bins in a slice; a slice narrower than one bin reads between its two bins.
+        private static double SliceLevel(float[] spectrum, double low, double high)
+        {
+            var last = spectrum.Length - 2;
+            if (high - low < 1)
+            {
+                var c = (low + high) / 2;
+                var i0 = Math.Max(0, Math.Min(last, (int)c));
+                var t = c - i0;
+                return Math.Max(0, (spectrum[i0] * (1 - t)) + (spectrum[i0 + 1] * t));
+            }
+
+            var from = Math.Max(0, (int)Math.Ceiling(low));
+            var to = Math.Min(last + 1, (int)Math.Floor(high));
+            double sum = 0;
+            for (var i = from; i <= to; i++)
+            {
+                sum += Math.Max(0f, spectrum[i]);
+            }
+
+            return sum;
+        }
+
         private static void Rotate(double x, double y, double z, double ca, double sa, double cb, double sb, out double ox, out double oy, out double oz)
         {
             // Ry(yaw) then Rx(pitch).
@@ -1890,11 +1940,12 @@ namespace AnikiHelper.Services.Visualizer
 
         private void UpdateParticles(double delta, double focal, double centreX, double centreY)
         {
-            // Spawn: 70% off plates pushed out past MinDistance (weighted by how far), 30% anywhere.
+            // Spawn: 85% off plates moving outward right now (the faster, the more), 15% anywhere.
             double total = 0;
             for (var i = 0; i < count; i++)
             {
-                total += Math.Max(0, disp[i] - MinDistance);
+                var outward = Math.Max(0, (prevBand[i] - dispStep[i]) / SpringStep);
+                total += outward * Math.Sqrt(outward);
                 cumulative[i] = total;
             }
 
@@ -1915,7 +1966,7 @@ namespace AnikiHelper.Services.Visualizer
                 var slot = freeSlots[n];
 
                 int tri;
-                if (total > 1e-6 && random.NextDouble() < 0.7)
+                if (total > 1e-6 && random.NextDouble() < 0.85)
                 {
                     var target = random.NextDouble() * total;
                     var lo = 0;

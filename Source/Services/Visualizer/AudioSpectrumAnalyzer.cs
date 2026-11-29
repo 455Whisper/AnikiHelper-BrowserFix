@@ -35,7 +35,10 @@ namespace AnikiHelper.Services.Visualizer
         public float ColourLoudness;
 
         /// <summary>Number of linear FFT bins in <see cref="Spectrum"/>.</summary>
-        public const int SpectrumBins = 512;
+        public const int SpectrumBins = 2048;
+
+        /// <summary>Width of one <see cref="Spectrum"/> bin in Hz (sample rate / 4096).</summary>
+        public float SpectrumBinHz = 48000f / 4096;
 
         /// <summary>
         /// Raw linear spectrum like Unity's AudioSource.GetSpectrumData: a 4096-sample Blackman
@@ -644,6 +647,8 @@ namespace AnikiHelper.Services.Visualizer
                 {
                     Array.Copy(latestSpectrum, frame.Spectrum, latestSpectrum.Length);
                 }
+
+                frame.SpectrumBinHz = (float)sampleRate / LongFftLength;
             }
 
             float timeBass;
