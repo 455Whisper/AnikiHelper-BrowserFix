@@ -2180,6 +2180,11 @@ namespace AnikiHelper.Services.WebBrowser
             var host = windowHost;
             var view = webView;
 
+            // Hand focus to Playnite before the browser window goes away, while we still own the
+            // foreground; otherwise Windows picks the next window and, with a page loaded, that
+            // was often another app or a leftover browser-engine window.
+            ActivatePlayniteMainWindow("before close");
+
             try
             {
                 host?.Close();
@@ -3156,7 +3161,107 @@ namespace AnikiHelper.Services.WebBrowser
 
             OpenStateChanged?.Invoke(false);
             DebugLog("[AnikiHelper][WebBrowser] Closed and WebView2 resources released.");
+            QueuePlayniteFocusRestore();
         }
+
+        /// <summary>
+        /// For about 1.5 s after the browser closes, make sure Playnite ends up in front (if
+        /// anything else took the foreground meanwhile, take it back).
+        /// </summary>
+        private void QueuePlayniteFocusRestore()
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+            {
+                return;
+            }
+
+            foreach (var delayMs in new[] { 0, 150, 400, 800, 1500 })
+            {
+                var timer = new DispatcherTimer(DispatcherPriority.Input, dispatcher) { Interval = TimeSpan.FromMilliseconds(Math.Max(1, delayMs)) };
+                var label = "after close +" + delayMs + "ms";
+                timer.Tick += (s, e) =>
+                {
+                    timer.Stop();
+                    if (windowHost != null)
+                    {
+                        return; // the browser was opened again
+                    }
+
+                    var main = Application.Current?.MainWindow;
+                    if (main == null || main.IsActive)
+                    {
+                        return;
+                    }
+
+                    ActivatePlayniteMainWindow(label);
+                };
+                timer.Start();
+            }
+        }
+
+        private void ActivatePlayniteMainWindow(string reason)
+        {
+            try
+            {
+                var main = Application.Current?.MainWindow;
+                if (main == null || !main.IsVisible)
+                {
+                    return;
+                }
+
+                var handle = new WindowInteropHelper(main).Handle;
+                if (handle == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                if (main.WindowState == WindowState.Minimized)
+                {
+                    main.WindowState = WindowState.Normal;
+                }
+
+                var result = SetForegroundWindow(handle);
+                if (GetForegroundWindow() != handle)
+                {
+                    // Windows' focus lock: briefly attach to the thread that owns the foreground
+                    // so the request is honoured.
+                    uint ignored;
+                    var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+                    var ourThread = GetCurrentThreadId();
+                    var attached = foregroundThread != 0 && foregroundThread != ourThread &&
+                                   AttachThreadInput(ourThread, foregroundThread, true);
+                    try
+                    {
+                        BringWindowToTop(handle);
+                        result = SetForegroundWindow(handle);
+                    }
+                    finally
+                    {
+                        if (attached)
+                        {
+                            AttachThreadInput(ourThread, foregroundThread, false);
+                        }
+                    }
+                }
+
+                main.Activate();
+                logger?.Info("[AnikiHelper][WebBrowser][Focus] Returned focus to Playnite (" + reason + ") | SetForeground=" + result + ", MainActive=" + main.IsActive + ".");
+            }
+            catch (Exception ex)
+            {
+                DebugLog("[AnikiHelper][WebBrowser][Focus] Could not return focus to Playnite: " + ex.Message);
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
 
         private void AcquireExclusiveControllerProcessing()
         {
