@@ -154,6 +154,9 @@ namespace AnikiHelper.Services.Spotify
         private bool queueRefreshing;
         private bool queueIdle;
         private bool playerIdle;
+        private bool activeDeviceIsThisPc;
+        private string knownDesktopDeviceId;
+        private bool localRefreshQueued;
         private DateTime lastWakeUtc = DateTime.MinValue;
         private string queueSignature;
         private IInputElement queueReturnFocus;
@@ -219,6 +222,7 @@ namespace AnikiHelper.Services.Spotify
             {
                 currentlyPlayingStale = true;
                 RunOnUi(() => NowPlayingChanged?.Invoke());
+                RunOnUi(OnLocalMediaChanged);
             };
             var ignoredStart = mediaWatcher.StartAsync();
         }
@@ -1856,6 +1860,7 @@ namespace AnikiHelper.Services.Spotify
 
         private void StartTimers()
         {
+            ApplyPollInterval();
             pollTimer?.Start();
             progressTimer?.Start();
         }
@@ -1874,6 +1879,7 @@ namespace AnikiHelper.Services.Spotify
         private void SetPlayerIdle(bool idle)
         {
             playerIdle = idle;
+            ApplyPollInterval();
             if (idle || !IsOpen || IsQueueViewOpen)
             {
                 pollTimer?.Stop();
@@ -1882,6 +1888,88 @@ namespace AnikiHelper.Services.Spotify
             {
                 pollTimer.Start();
             }
+        }
+
+        /// <summary>
+        /// When this PC's Spotify app is playing, Windows reports every song / play-pause change
+        /// (OnLocalMediaChanged), so the player check only runs as a slow safety net (30 s).
+        /// Playing elsewhere (phone, other PC): Windows can't see it, so every 2 s as before.
+        /// </summary>
+        private void ApplyPollInterval()
+        {
+            if (pollTimer == null)
+            {
+                return;
+            }
+
+            var local = activeDeviceIsThisPc && mediaWatcher != null && mediaWatcher.HasSpotifySession;
+            var interval = TimeSpan.FromSeconds(local ? 30 : 2);
+            if (pollTimer.Interval != interval)
+            {
+                pollTimer.Interval = interval;
+            }
+        }
+
+        /// <summary>
+        /// Windows says the Spotify app on this PC changed song or play state (no Spotify request
+        /// needed to notice): update the panel once, even when it was idle.
+        /// </summary>
+        private void OnLocalMediaChanged()
+        {
+            if (!IsOpen || closing || !api.IsSignedIn || mainView == null || mainView.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
+            if (localRefreshQueued)
+            {
+                return;
+            }
+
+            // Several change events usually arrive together: wait a moment, then ask once.
+            localRefreshQueued = true;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            timer.Tick += async (s, e) =>
+            {
+                timer.Stop();
+                localRefreshQueued = false;
+                if (!IsOpen)
+                {
+                    return;
+                }
+
+                if (polling)
+                {
+                    await Task.Delay(700);
+                }
+
+                // Updates the main view; when the song changed it also refreshes the queue view.
+                await RefreshPlayerAsync();
+            };
+            timer.Start();
+        }
+
+        private bool IsThisPcDevice(JObject device)
+        {
+            if (device == null)
+            {
+                return false;
+            }
+
+            var id = (string)device["id"];
+            if (!string.IsNullOrEmpty(id) && id == knownDesktopDeviceId)
+            {
+                return true;
+            }
+
+            var name = (string)device["name"] ?? string.Empty;
+            var machine = Environment.MachineName ?? string.Empty;
+            return string.Equals((string)device["type"], "Computer", StringComparison.OrdinalIgnoreCase) &&
+                   name.IndexOf("Web Player", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   machine.Length > 0 &&
+                   (name.Equals(machine, StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(machine, StringComparison.OrdinalIgnoreCase) ||
+                    (name.Length >= 6 && machine.StartsWith(name, StringComparison.OrdinalIgnoreCase)));
         }
 
         /// <summary>Any input while idle: check Spotify once (at most every 3 s).</summary>
@@ -1942,6 +2030,7 @@ namespace AnikiHelper.Services.Spotify
                 progressStampUtc = DateTime.UtcNow;
                 var deviceName = (string)body["device"]?["name"];
                 deviceText.Text = string.IsNullOrEmpty(deviceName) ? string.Empty : "Playing on " + deviceName;
+                activeDeviceIsThisPc = IsThisPcDevice(body["device"] as JObject);
                 var deviceId = (string)body["device"]?["id"];
                 if (!string.IsNullOrEmpty(deviceId))
                 {
@@ -2479,7 +2568,13 @@ namespace AnikiHelper.Services.Spotify
                        name.StartsWith(machine, StringComparison.OrdinalIgnoreCase) ||
                        (machine.Length > 0 && machine.StartsWith(name, StringComparison.OrdinalIgnoreCase) && name.Length >= 6);
             };
-            var pick = computers.FirstOrDefault(isThisPc) ??
+            var mine = computers.FirstOrDefault(isThisPc);
+            if (mine != null)
+            {
+                knownDesktopDeviceId = (string)mine["id"];
+            }
+
+            var pick = mine ??
                        computers.FirstOrDefault(d => (bool?)d["is_active"] == true) ??
                        computers.FirstOrDefault();
             return (string)pick?["id"];
