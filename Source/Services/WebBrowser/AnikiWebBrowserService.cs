@@ -1867,7 +1867,11 @@ namespace AnikiHelper.Services.WebBrowser
             core.Settings.AreHostObjectsAllowed = false;
 
             core.NavigationStarting += Core_NavigationStarting;
-            StartStrayWindowGuard(core);
+            // The stray-window cleanup (force-closing other windows of the browser engine) is off:
+            // in composition mode the page's own window and blank pop-ups belong to the same
+            // engine, and closing them dropped the browser back to the hub or crashed Playnite.
+            // Extension welcome pages are already prevented by not reinstalling extensions.
+            // StartStrayWindowGuard(core);
             core.NavigationCompleted += Core_NavigationCompleted;
             core.SourceChanged += Core_SourceChanged;
             core.DocumentTitleChanged += Core_DocumentTitleChanged;
