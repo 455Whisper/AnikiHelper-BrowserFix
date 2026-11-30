@@ -152,6 +152,9 @@ namespace AnikiHelper.Services.Spotify
         private readonly ObservableCollection<SpotifyListItem> queueItems = new ObservableCollection<SpotifyListItem>();
         private DispatcherTimer queueTimer;
         private bool queueRefreshing;
+        private bool queueIdle;
+        private bool playerIdle;
+        private DateTime lastWakeUtc = DateTime.MinValue;
         private string queueSignature;
         private IInputElement queueReturnFocus;
         private double queueReturnOffset;
@@ -1362,6 +1365,7 @@ namespace AnikiHelper.Services.Spotify
         // (otherwise WPF's own key navigation moves a second time and buttons click twice).
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            WakeIdlePolling();
             switch (e.Key)
             {
                 case Key.Up:
@@ -1862,6 +1866,46 @@ namespace AnikiHelper.Services.Spotify
             progressTimer?.Stop();
         }
 
+        /// <summary>
+        /// Nothing playing (or paused): stop the 2 s player check so the panel doesn't keep
+        /// calling Spotify; the next input in the panel checks once and resumes it if music plays.
+        /// The check also stays paused while the Queue view is open (it has its own refresh).
+        /// </summary>
+        private void SetPlayerIdle(bool idle)
+        {
+            playerIdle = idle;
+            if (idle || !IsOpen || IsQueueViewOpen)
+            {
+                pollTimer?.Stop();
+            }
+            else if (pollTimer != null && !pollTimer.IsEnabled)
+            {
+                pollTimer.Start();
+            }
+        }
+
+        /// <summary>Any input while idle: check Spotify once (at most every 3 s).</summary>
+        private void WakeIdlePolling()
+        {
+            if (!IsOpen || (!playerIdle && !queueIdle) || (DateTime.UtcNow - lastWakeUtc).TotalSeconds < 3)
+            {
+                return;
+            }
+
+            lastWakeUtc = DateTime.UtcNow;
+            if (IsQueueViewOpen)
+            {
+                if (queueIdle)
+                {
+                    var q = RefreshQueueAsync(false);
+                }
+            }
+            else if (playerIdle)
+            {
+                var t = RefreshPlayerAsync();
+            }
+        }
+
         private async Task RefreshPlayerAsync()
         {
             if (polling || !IsOpen || !api.IsSignedIn)
@@ -1885,6 +1929,7 @@ namespace AnikiHelper.Services.Spotify
                     if (result.Status == 204 || result.Ok)
                     {
                         ShowNothingPlaying();
+                        SetPlayerIdle(true);
                     }
 
                     return;
@@ -1908,6 +1953,7 @@ namespace AnikiHelper.Services.Spotify
                 {
                     ShowNothingPlaying();
                     UpdateControlVisuals();
+                    SetPlayerIdle(true);
                     return;
                 }
 
@@ -1934,6 +1980,12 @@ namespace AnikiHelper.Services.Spotify
                 }
 
                 UpdateControlVisuals();
+                // Paused: nothing will change on its own, so stop asking until the next input.
+                SetPlayerIdle(!isPlaying);
+                if (isPlaying && IsQueueViewOpen && queueIdle)
+                {
+                    var r = RefreshQueueAsync(false);
+                }
             }
             finally
             {
@@ -2593,11 +2645,14 @@ namespace AnikiHelper.Services.Spotify
 
             if (queueTimer == null)
             {
-                // Picks up songs added from the phone or anywhere else.
-                queueTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                // Picks up songs added from the phone or anywhere else (gently: every 15 s).
+                queueTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
                 queueTimer.Tick += async (s, e) => await RefreshQueueAsync(false);
             }
 
+            // The 2 s player check pauses while the queue is open; the queue refresh covers it.
+            pollTimer?.Stop();
+            queueIdle = false;
             queueTimer.Start();
             var t = RefreshQueueAsync(true);
         }
@@ -2614,6 +2669,14 @@ namespace AnikiHelper.Services.Spotify
             libraryView.Visibility = Visibility.Visible;
             queueItems.Clear();
             queueSignature = null;
+            queueIdle = false;
+
+            // Back to the main view: update it right away (this also resumes its 2 s check
+            // when something is playing).
+            if (IsOpen && !closing)
+            {
+                var t = RefreshPlayerAsync();
+            }
         }
 
         /// <summary>B in the queue view: back to the library, on the Queue button.</summary>
@@ -2669,6 +2732,17 @@ namespace AnikiHelper.Services.Spotify
 
                 var rows = new List<SpotifyListItem>();
                 var current = result.Body?["currently_playing"] as JObject;
+
+                // Nothing playing (or paused): stop refreshing until the next input.
+                queueIdle = current == null || string.IsNullOrEmpty((string)current["uri"]) || !isPlaying;
+                if (queueIdle)
+                {
+                    queueTimer?.Stop();
+                }
+                else if (queueTimer != null && !queueTimer.IsEnabled && IsQueueViewOpen)
+                {
+                    queueTimer.Start();
+                }
                 if (current != null && !string.IsNullOrEmpty((string)current["uri"]))
                 {
                     rows.Add(QueueRow(current, true));
@@ -3323,6 +3397,11 @@ namespace AnikiHelper.Services.Spotify
                                          state.DPadLeftPressed || state.DPadRightPressed))
                 {
                     window.Activate();
+                }
+
+                if (!state.IsFullPadState)
+                {
+                    WakeIdlePolling();
                 }
 
                 if (state.IsFullPadState)
