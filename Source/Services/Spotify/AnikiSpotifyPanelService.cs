@@ -33,6 +33,16 @@ namespace AnikiHelper.Services.Spotify
         public string PlaylistId { get; set; }
         public string ContextUri { get; set; }
         public bool IsLiked { get; set; }
+
+        /// <summary>Song rows: the track/episode URI (for Y: add to queue / Liked Songs).</summary>
+        public string TrackUri { get; set; }
+
+        /// <summary>Recently played rows: the playlist/album it was played from (X opens playlists).</summary>
+        public string SourceContextUri { get; set; }
+        public string SourceContextType { get; set; }
+
+        /// <summary>Opened from a song's source: name and cover still have to be fetched.</summary>
+        public bool NeedsDetails { get; set; }
     }
 
     /// <summary>
@@ -134,6 +144,24 @@ namespace AnikiHelper.Services.Spotify
         private int playlistLoadVersion;
         private HashSet<string> hiddenPlaylists;
         private TextBlock listStatus;
+        private Button queueButton;
+        private FrameworkElement queueView;
+        private ItemsControl queueList;
+        private TextBlock queueStatus;
+        private TextBlock queueSubtitle;
+        private readonly ObservableCollection<SpotifyListItem> queueItems = new ObservableCollection<SpotifyListItem>();
+        private DispatcherTimer queueTimer;
+        private bool queueRefreshing;
+        private string queueSignature;
+        private IInputElement queueReturnFocus;
+        private double queueReturnOffset;
+        private Grid rootGrid;
+        private Grid rowMenuLayer;
+        private Border rowMenu;
+        private Button menuQueueButton;
+        private Button menuLikeButton;
+        private SpotifyListItem menuItem;
+        private IInputElement menuReturnFocus;
         private Border toast;
         private TextBlock toastText;
 
@@ -491,6 +519,8 @@ namespace AnikiHelper.Services.Spotify
                 closing = true;
                 IsOpen = false;
                 StopTimers();
+                CloseRowMenu(false);
+                HideQueueView();
                 CloseSide(false);
                 ReleaseExclusiveController();
                 var returnTo = audioOnly ? audioOnlyClosed : null;
@@ -1173,6 +1203,27 @@ namespace AnikiHelper.Services.Spotify
             playlistTracksList.ItemsSource = playlistTracks;
             toast = (Border)root.FindName("Toast");
             toastText = (TextBlock)root.FindName("ToastText");
+            rootGrid = (Grid)root.FindName("RootGrid");
+            queueButton = (Button)root.FindName("QueueBtn");
+            queueView = (FrameworkElement)root.FindName("QueueView");
+            queueList = (ItemsControl)root.FindName("QueueList");
+            queueStatus = (TextBlock)root.FindName("QueueStatus");
+            queueSubtitle = (TextBlock)root.FindName("QueueSubtitle");
+            queueList.ItemsSource = queueItems;
+            queueButton.Click += (s, e) => OpenQueueView();
+            rowMenuLayer = (Grid)root.FindName("RowMenuLayer");
+            rowMenu = (Border)root.FindName("RowMenu");
+            menuQueueButton = (Button)root.FindName("MenuQueueBtn");
+            menuLikeButton = (Button)root.FindName("MenuLikeBtn");
+            menuQueueButton.Click += async (s, e) => await MenuAddToQueueAsync();
+            menuLikeButton.Click += async (s, e) => await MenuAddToLikedAsync();
+            rowMenuLayer.MouseLeftButtonDown += (s, e) =>
+            {
+                if (ReferenceEquals(e.OriginalSource, rowMenuLayer))
+                {
+                    CloseRowMenu(true);
+                }
+            };
 
             recentList.ItemsSource = recentItems;
             playlistList.ItemsSource = playlistItems;
@@ -1362,9 +1413,17 @@ namespace AnikiHelper.Services.Spotify
             }
 
             lastBackUtc = DateTime.UtcNow;
-            if (audioOnly)
+            if (IsRowMenuOpen)
+            {
+                CloseRowMenu(true);
+            }
+            else if (audioOnly)
             {
                 Close();
+            }
+            else if (IsQueueViewOpen && !IsSideFocused())
+            {
+                CloseQueueView();
             }
             else if (IsPlaylistViewOpen && !IsSideFocused())
             {
@@ -1565,6 +1624,7 @@ namespace AnikiHelper.Services.Spotify
                         Title = (string)track["name"],
                         Subtitle = "Song • " + (artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty),
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
+                        TrackUri = uri,
                         Play = new RelayCommand(async () => await PlayUrisAsync(uri))
                     });
                 }
@@ -1867,6 +1927,10 @@ namespace AnikiHelper.Services.Spotify
                     trackUri = uri;
                     liked = false;
                     await RefreshLikedAsync();
+                    if (IsQueueViewOpen)
+                    {
+                        var q = RefreshQueueAsync(false);
+                    }
                 }
 
                 UpdateControlVisuals();
@@ -2178,6 +2242,65 @@ namespace AnikiHelper.Services.Spotify
             return PlayerCommandAsync(HttpMethod.Put, "/me/player/play", body);
         }
 
+        /// <summary>
+        /// Starts a playlist/album/Liked Songs at a chosen song, making sure that song is the one
+        /// that plays: with shuffle on Spotify picks a random first song, so shuffle is turned
+        /// off for the start and back on after (the chosen song stays first). If Spotify still
+        /// starts something else (e.g. the song's id differs inside the playlist), the chosen
+        /// song is played directly.
+        /// </summary>
+        private async Task PlayTrackInContextAsync(string contextUri, string trackUri, string trackName, int? position)
+        {
+            var body = new JObject
+            {
+                ["context_uri"] = contextUri,
+                ["offset"] = position.HasValue
+                    ? new JObject { ["position"] = position.Value }
+                    : new JObject { ["uri"] = trackUri }
+            };
+
+            var reshuffle = shuffleOn;
+            if (reshuffle)
+            {
+                await api.SendAsync(HttpMethod.Put, "/me/player/shuffle?state=false");
+            }
+
+            await PlayerCommandAsync(HttpMethod.Put, "/me/player/play", body);
+
+            if (reshuffle)
+            {
+                await Task.Delay(600);
+                await api.SendAsync(HttpMethod.Put, "/me/player/shuffle?state=true");
+            }
+
+            try
+            {
+                await Task.Delay(900);
+                var now = await api.SendAsync(HttpMethod.Get, "/me/player/currently-playing");
+                var item = now.Body?["item"] as JObject;
+                if (item == null)
+                {
+                    return;
+                }
+
+                var nowUri = (string)item["uri"];
+                var linkedUri = (string)item["linked_from"]?["uri"];
+                var nowName = (string)item["name"];
+                if (nowUri == trackUri || linkedUri == trackUri ||
+                    (!string.IsNullOrEmpty(trackName) && string.Equals(nowName, trackName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+
+                logger?.Info("[AnikiHelper][Spotify] Spotify started '" + nowName + "' instead of '" + trackName + "'; playing the chosen song directly.");
+                await PlayUrisAsync(trackUri);
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Spotify] Couldn't check the started song.");
+            }
+        }
+
         private Task PlayUrisAsync(params string[] uris)
         {
             return PlayerCommandAsync(HttpMethod.Put, "/me/player/play", new JObject { ["uris"] = new JArray(uris) });
@@ -2342,16 +2465,21 @@ namespace AnikiHelper.Services.Spotify
                     var trackUriCopy = uri;
                     var playable = !string.IsNullOrEmpty(contextUri) &&
                                    (contextType == "playlist" || contextType == "album");
+                    var trackName = (string)track["name"];
+                    playable = playable || (!string.IsNullOrEmpty(contextUri) && contextType == "collection");
                     recentItems.Add(new SpotifyListItem
                     {
-                        Title = (string)track["name"],
+                        Title = trackName,
                         Subtitle = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty,
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
+                        TrackUri = uri,
+                        SourceContextUri = contextUri,
+                        SourceContextType = contextType,
                         Play = new RelayCommand(async () =>
                         {
                             if (playable)
                             {
-                                await PlayContextAsync(contextUri, trackUriCopy);
+                                await PlayTrackInContextAsync(contextUri, trackUriCopy, trackName, null);
                             }
                             else
                             {
@@ -2438,6 +2566,329 @@ namespace AnikiHelper.Services.Spotify
             }
         }
 
+        // ======================= queue =======================
+
+        private bool IsQueueViewOpen
+        {
+            get { return queueView != null && queueView.Visibility == Visibility.Visible; }
+        }
+
+        /// <summary>Queue button: Spotify's queue (now playing + up next), refreshed while open.</summary>
+        private void OpenQueueView()
+        {
+            if (IsPlaylistViewOpen)
+            {
+                ClosePlaylistView();
+            }
+
+            queueReturnFocus = Keyboard.FocusedElement;
+            queueReturnOffset = listScroll.VerticalOffset;
+            libraryView.Visibility = Visibility.Collapsed;
+            queueView.Visibility = Visibility.Visible;
+            listScroll.ScrollToVerticalOffset(0);
+            queueItems.Clear();
+            queueSignature = null;
+            queueSubtitle.Text = "Loading...";
+            queueStatus.Visibility = Visibility.Collapsed;
+
+            if (queueTimer == null)
+            {
+                // Picks up songs added from the phone or anywhere else.
+                queueTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                queueTimer.Tick += async (s, e) => await RefreshQueueAsync(false);
+            }
+
+            queueTimer.Start();
+            var t = RefreshQueueAsync(true);
+        }
+
+        private void HideQueueView()
+        {
+            queueTimer?.Stop();
+            if (!IsQueueViewOpen)
+            {
+                return;
+            }
+
+            queueView.Visibility = Visibility.Collapsed;
+            libraryView.Visibility = Visibility.Visible;
+            queueItems.Clear();
+            queueSignature = null;
+        }
+
+        /// <summary>B in the queue view: back to the library, on the Queue button.</summary>
+        private void CloseQueueView()
+        {
+            if (!IsQueueViewOpen)
+            {
+                return;
+            }
+
+            HideQueueView();
+            var offset = queueReturnOffset;
+            var returnTo = (queueReturnFocus as UIElement) ?? queueButton;
+            queueReturnFocus = null;
+            window?.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                listScroll.ScrollToVerticalOffset(offset);
+                if (returnTo != null && returnTo.IsVisible)
+                {
+                    returnTo.Focus();
+                    Keyboard.Focus(returnTo);
+                }
+            }), DispatcherPriority.Loaded);
+        }
+
+        private async Task RefreshQueueAsync(bool focusFirst)
+        {
+            if (!IsQueueViewOpen || queueRefreshing || !api.IsSignedIn)
+            {
+                return;
+            }
+
+            queueRefreshing = true;
+            try
+            {
+                var result = await api.SendAsync(HttpMethod.Get, "/me/player/queue");
+                if (!IsQueueViewOpen)
+                {
+                    return;
+                }
+
+                if (!result.Ok)
+                {
+                    if (queueItems.Count == 0)
+                    {
+                        queueSubtitle.Text = "B to go back";
+                        queueStatus.Text = result.Status == 0 ? "Couldn't reach Spotify." : "Couldn't load the queue.";
+                        queueStatus.Visibility = Visibility.Visible;
+                    }
+
+                    return;
+                }
+
+                var rows = new List<SpotifyListItem>();
+                var current = result.Body?["currently_playing"] as JObject;
+                if (current != null && !string.IsNullOrEmpty((string)current["uri"]))
+                {
+                    rows.Add(QueueRow(current, true));
+                }
+
+                foreach (var entry in (result.Body?["queue"] as JArray) ?? new JArray())
+                {
+                    var item = entry as JObject;
+                    if (item != null && !string.IsNullOrEmpty((string)item["uri"]))
+                    {
+                        rows.Add(QueueRow(item, false));
+                    }
+                }
+
+                var signature = string.Join("|", rows.Select(r => r.TrackUri));
+                if (!focusFirst && signature == queueSignature)
+                {
+                    return;
+                }
+
+                queueSignature = signature;
+
+                // Keep the selection where it was when the list changes.
+                var focusIndex = -1;
+                var focused = Keyboard.FocusedElement as FrameworkElement;
+                if (focused != null && IsInside(focused, queueList))
+                {
+                    focusIndex = queueItems.IndexOf(focused.DataContext as SpotifyListItem);
+                }
+
+                queueItems.Clear();
+                foreach (var row in rows)
+                {
+                    queueItems.Add(row);
+                }
+
+                var upNext = Math.Max(0, rows.Count - (current != null ? 1 : 0));
+                queueSubtitle.Text = upNext + (upNext == 1 ? " song" : " songs") + " up next  •  B to go back";
+                queueStatus.Text = rows.Count == 0 ? "Nothing is playing." : "Nothing queued after this song.";
+                queueStatus.Visibility = upNext == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+                var target = focusFirst ? 0 : focusIndex >= 0 ? Math.Min(focusIndex, queueItems.Count - 1) : -1;
+                if (target >= 0 && queueItems.Count > 0)
+                {
+                    window?.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (!IsQueueViewOpen || IsRowMenuOpen || target >= queueItems.Count)
+                        {
+                            return;
+                        }
+
+                        var container = queueList.ItemContainerGenerator.ContainerFromIndex(target) as DependencyObject;
+                        var button = container != null ? FindChild<ButtonBase>(container) : null;
+                        if (button != null)
+                        {
+                            button.Focus();
+                            Keyboard.Focus(button);
+                        }
+                    }), DispatcherPriority.Loaded);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Spotify] Failed to load the queue.");
+            }
+            finally
+            {
+                queueRefreshing = false;
+            }
+        }
+
+        private SpotifyListItem QueueRow(JObject item, bool nowPlaying)
+        {
+            var uri = (string)item["uri"];
+            var artists = item["artists"] as JArray;
+            var subtitle = artists != null && artists.Count > 0
+                ? string.Join(", ", artists.Select(a => (string)a["name"]))
+                : (string)item["show"]?["name"] ?? string.Empty;
+            var images = (item["album"]?["images"] as JArray) ?? (item["images"] as JArray) ?? (item["show"]?["images"] as JArray);
+            return new SpotifyListItem
+            {
+                Title = (string)item["name"],
+                Subtitle = (nowPlaying ? "Now playing  •  " : string.Empty) + subtitle,
+                ImageUrl = PickImage(images, 64),
+                TrackUri = uri,
+                Play = new RelayCommand(async () =>
+                {
+                    if (!nowPlaying)
+                    {
+                        await PlayUrisAsync(uri);
+                    }
+                })
+            };
+        }
+
+        // ======================= song menu (Y) =======================
+
+        private bool IsRowMenuOpen
+        {
+            get { return rowMenuLayer != null && rowMenuLayer.Visibility == Visibility.Visible; }
+        }
+
+        /// <summary>Y on a song row: small menu with Add to queue / Add to Liked Songs.</summary>
+        private bool TryOpenRowMenu()
+        {
+            var focused = Keyboard.FocusedElement as FrameworkElement;
+            if (focused == null || listScroll == null || !IsInside(focused, listScroll))
+            {
+                return false;
+            }
+
+            var item = focused.DataContext as SpotifyListItem;
+            if (item == null)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(item.TrackUri))
+            {
+                ShowToast("Add to queue and Liked Songs work on songs.");
+                return true;
+            }
+
+            menuItem = item;
+            menuReturnFocus = focused;
+            lastBackUtc = DateTime.UtcNow; // the same Y press can arrive twice; don't close at once
+            rowMenuLayer.Visibility = Visibility.Visible;
+            rowMenuLayer.UpdateLayout();
+
+            var anchor = focused.TranslatePoint(new Point(0, 0), rootGrid);
+            var menuHeight = rowMenu.ActualHeight > 0 ? rowMenu.ActualHeight : 140;
+            var left = Math.Max(16, Math.Min(rootGrid.ActualWidth - rowMenu.Width - 16, anchor.X + focused.ActualWidth - rowMenu.Width - 12));
+            var top = anchor.Y + focused.ActualHeight - 6;
+            if (top + menuHeight > rootGrid.ActualHeight - 16)
+            {
+                top = Math.Max(16, anchor.Y - menuHeight + 6);
+            }
+
+            rowMenu.Margin = new Thickness(left, top, 0, 0);
+            FocusLater(menuQueueButton);
+            return true;
+        }
+
+        private void CloseRowMenu(bool restoreFocus)
+        {
+            if (!IsRowMenuOpen)
+            {
+                return;
+            }
+
+            rowMenuLayer.Visibility = Visibility.Collapsed;
+            var back = menuReturnFocus as UIElement;
+            menuReturnFocus = null;
+            if (restoreFocus && back != null && back.IsVisible)
+            {
+                FocusLater(back);
+            }
+        }
+
+        private async Task MenuAddToQueueAsync()
+        {
+            var item = menuItem;
+            CloseRowMenu(true);
+            if (item == null || string.IsNullOrEmpty(item.TrackUri))
+            {
+                return;
+            }
+
+            var path = "/me/player/queue?uri=" + Uri.EscapeDataString(item.TrackUri);
+            var result = await api.SendAsync(HttpMethod.Post, path);
+            if (result.Status == 404)
+            {
+                var device = await EnsureDesktopDeviceAsync();
+                if (device != null)
+                {
+                    result = await api.SendAsync(HttpMethod.Post, path + "&device_id=" + Uri.EscapeDataString(device));
+                }
+            }
+
+            if (result.Ok)
+            {
+                ShowToast("Added to queue: " + item.Title);
+                if (IsQueueViewOpen)
+                {
+                    await Task.Delay(500);
+                    await RefreshQueueAsync(false);
+                }
+            }
+            else
+            {
+                ShowToast(result.Status == 404 ? "Open Spotify on this PC, then try again."
+                    : result.Status == 403 ? "Spotify doesn't allow that right now."
+                    : "Couldn't add it to the queue.");
+            }
+        }
+
+        private async Task MenuAddToLikedAsync()
+        {
+            var item = menuItem;
+            CloseRowMenu(true);
+            if (item == null || string.IsNullOrEmpty(item.TrackUri))
+            {
+                return;
+            }
+
+            var result = await api.SendAsync(HttpMethod.Put, "/me/library?uris=" + Uri.EscapeDataString(item.TrackUri));
+            if (!result.Ok)
+            {
+                ShowToast("Couldn't update Liked Songs.");
+                return;
+            }
+
+            ShowToast("Added to Liked Songs: " + item.Title);
+            if (item.TrackUri == trackUri)
+            {
+                liked = true;
+                UpdateControlVisuals();
+            }
+        }
+
         // ======================= playlist contents =======================
 
         private bool IsSideFocused()
@@ -2497,25 +2948,91 @@ namespace AnikiHelper.Services.Spotify
             playlistItems.Remove(item);
         }
 
-        /// <summary>X on a playlist row: show its songs in place of the library lists.</summary>
+        /// <summary>
+        /// X on a list row: open a playlist / Liked Songs row, or the playlist a Recently played
+        /// song came from. Returns false when no list row is focused (X then toggles shuffle).
+        /// </summary>
         private bool TryOpenFocusedPlaylist()
         {
             var focused = Keyboard.FocusedElement as FrameworkElement;
-            if (focused == null || !(IsInside(focused, playlistList) || IsInside(focused, searchList)))
+            if (focused == null || listScroll == null || !IsInside(focused, listScroll))
             {
                 return false;
             }
 
             var item = focused.DataContext as SpotifyListItem;
-            if (item == null || string.IsNullOrEmpty(item.ContextUri) || (!item.IsLiked && string.IsNullOrEmpty(item.PlaylistId)))
+            if (item == null)
             {
                 return false;
             }
 
+            SpotifyListItem target = null;
+            if (!string.IsNullOrEmpty(item.ContextUri) && (item.IsLiked || !string.IsNullOrEmpty(item.PlaylistId)))
+            {
+                target = item;
+            }
+            else if (!string.IsNullOrEmpty(item.SourceContextUri))
+            {
+                target = PlaylistItemForContext(item.SourceContextUri);
+            }
+
+            if (target == null)
+            {
+                ShowToast(item.SourceContextType == "album"
+                    ? "That song was played from an album, not a playlist."
+                    : "There's no playlist to open for that.");
+                return true;
+            }
+
+            if (IsQueueViewOpen)
+            {
+                HideQueueView();
+            }
+
             playlistReturnFocus = focused;
             playlistReturnOffset = listScroll.VerticalOffset;
-            var t = OpenPlaylistAsync(item);
+            var t = OpenPlaylistAsync(target);
             return true;
+        }
+
+        private SpotifyListItem PlaylistItemForContext(string contextUri)
+        {
+            if (string.IsNullOrEmpty(contextUri))
+            {
+                return null;
+            }
+
+            if (contextUri.EndsWith(":collection", StringComparison.Ordinal))
+            {
+                return playlistItems.FirstOrDefault(i => i.IsLiked) ?? new SpotifyListItem
+                {
+                    Title = "Liked Songs",
+                    ContextUri = contextUri,
+                    IsLiked = true,
+                    Play = new RelayCommand(async () => await PlayContextAsync(contextUri, null))
+                };
+            }
+
+            const string prefix = "spotify:playlist:";
+            if (!contextUri.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var existing = playlistItems.FirstOrDefault(i => i.ContextUri == contextUri);
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            return new SpotifyListItem
+            {
+                Title = "Playlist",
+                PlaylistId = contextUri.Substring(prefix.Length),
+                ContextUri = contextUri,
+                NeedsDetails = true,
+                Play = new RelayCommand(async () => await PlayContextAsync(contextUri, null))
+            };
         }
 
         private async Task OpenPlaylistAsync(SpotifyListItem playlist)
@@ -2540,6 +3057,33 @@ namespace AnikiHelper.Services.Spotify
             libraryView.Visibility = Visibility.Collapsed;
             playlistView.Visibility = Visibility.Visible;
             listScroll.ScrollToVerticalOffset(0);
+
+            if (playlist.NeedsDetails && !string.IsNullOrEmpty(playlist.PlaylistId))
+            {
+                var details = await api.SendAsync(HttpMethod.Get, "/playlists/" + playlist.PlaylistId + "?fields=name,images");
+                if (version != playlistLoadVersion || !IsPlaylistViewOpen)
+                {
+                    return;
+                }
+
+                if (details.Ok)
+                {
+                    playlist.Title = (string)details.Body?["name"] ?? playlist.Title;
+                    playlist.ImageUrl = PickImage(details.Body?["images"] as JArray, 64);
+                    playlist.NeedsDetails = false;
+                    playlistTitle.Text = playlist.Title;
+                    if (!string.IsNullOrEmpty(playlist.ImageUrl))
+                    {
+                        try
+                        {
+                            playlistCover.Source = new BitmapImage(new Uri(playlist.ImageUrl));
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
 
             var next = playlist.IsLiked
                 ? "/me/tracks?limit=50"
@@ -2604,11 +3148,14 @@ namespace AnikiHelper.Services.Spotify
                         var position = playlistTracks.Count;
                         var isLocal = (bool?)track["is_local"] == true;
                         var context = playlist.ContextUri;
+                        var name = (string)track["name"];
+                        var byPosition = !playlist.IsLiked;
                         playlistTracks.Add(new SpotifyListItem
                         {
-                            Title = (string)track["name"],
+                            Title = name,
                             Subtitle = subtitle,
                             ImageUrl = PickImage(images, 64),
+                            TrackUri = isLocal ? null : trackUri,
                             Play = new RelayCommand(async () =>
                             {
                                 if (isLocal)
@@ -2617,7 +3164,7 @@ namespace AnikiHelper.Services.Spotify
                                 }
                                 else
                                 {
-                                    await PlayContextAsync(context, trackUri);
+                                    await PlayTrackInContextAsync(context, trackUri, name, byPosition ? (int?)position : null);
                                 }
                             })
                         });
@@ -2784,12 +3331,39 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                if (state.BackPressed && IsPlaylistViewOpen && !IsSideFocused())
+                if (IsRowMenuOpen)
+                {
+                    // The song menu: up/down, A to pick, B / Y / X to close.
+                    if (state.BackPressed || state.ClosePressed || state.AddressPressed || state.KeyboardPressed)
+                    {
+                        if ((DateTime.UtcNow - lastBackUtc).TotalMilliseconds > 250)
+                        {
+                            lastBackUtc = DateTime.UtcNow;
+                            CloseRowMenu(true);
+                        }
+
+                        return;
+                    }
+
+                    if (state.DPadUpPressed) { Move(FocusNavigationDirection.Up); }
+                    if (state.DPadDownPressed) { Move(FocusNavigationDirection.Down); }
+                    if (state.ActivatePressed) { ActivateFocused(); }
+                    return;
+                }
+
+                if (state.BackPressed && (IsPlaylistViewOpen || IsQueueViewOpen) && !IsSideFocused())
                 {
                     if ((DateTime.UtcNow - lastBackUtc).TotalMilliseconds > 250)
                     {
                         lastBackUtc = DateTime.UtcNow;
-                        ClosePlaylistView();
+                        if (IsQueueViewOpen)
+                        {
+                            CloseQueueView();
+                        }
+                        else
+                        {
+                            ClosePlaylistView();
+                        }
                     }
 
                     return;
@@ -2847,7 +3421,9 @@ namespace AnikiHelper.Services.Spotify
                 if (state.EnterPressed) { var t = TogglePlayAsync(); }
                 if (state.PreviousPressed) { var t = PreviousAsync(); }
                 if (state.NextPressed) { var t = NextAsync(); }
-                if (state.AddressPressed) { var t = ToggleLikeAsync(); }
+                // Y on a song row: menu (add to queue / Liked Songs); elsewhere: like the current song.
+                if (state.AddressPressed && !TryOpenRowMenu()) { var t = ToggleLikeAsync(); }
+                // X on a row: open its playlist; elsewhere: shuffle.
                 if (state.KeyboardPressed && !TryOpenFocusedPlaylist()) { var t = ToggleShuffleAsync(); }
             });
         }
@@ -3302,8 +3878,32 @@ namespace AnikiHelper.Services.Spotify
                         KeyboardNavigation.DirectionalNavigation='Continue'/>
           <TextBlock x:Name='PlaylistStatus' Margin='12,16,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
         </StackPanel>
+        <StackPanel x:Name='QueueView' Margin='24,18,24,28' Visibility='Collapsed'>
+          <StackPanel Margin='12,0,12,14'>
+            <TextBlock Text='Queue' FontSize='30' FontWeight='Bold' Foreground='#FFFFFF'/>
+            <TextBlock x:Name='QueueSubtitle' FontSize='18' Foreground='#A7A7A7' Margin='0,4,0,0' Text='B to go back'/>
+          </StackPanel>
+          <ItemsControl x:Name='QueueList' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
+                        KeyboardNavigation.DirectionalNavigation='Continue'/>
+          <TextBlock x:Name='QueueStatus' Margin='12,16,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
+        </StackPanel>
         <StackPanel x:Name='LibraryView' Margin='24,18,24,28'>
-          <Button x:Name='SearchBtn' Style='{StaticResource RowBtn}' Margin='0,0,0,12'>
+          <Grid Margin='0,0,0,12'>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width='Auto'/>
+              <ColumnDefinition Width='*'/>
+            </Grid.ColumnDefinitions>
+          <Button x:Name='QueueBtn' Grid.Column='0' Style='{StaticResource RowBtn}' Margin='0,0,4,0'>
+            <Border Background='#2A2A2A' CornerRadius='26' Padding='18,12'>
+              <StackPanel Orientation='Horizontal'>
+                <TextBlock Text='&#xE8FD;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
+                           Foreground='#FFFFFF' VerticalAlignment='Center'/>
+                <TextBlock Text='Queue' FontSize='22' FontWeight='SemiBold' Foreground='#FFFFFF'
+                           Margin='12,0,0,0' VerticalAlignment='Center'/>
+              </StackPanel>
+            </Border>
+          </Button>
+          <Button x:Name='SearchBtn' Grid.Column='1' Style='{StaticResource RowBtn}'>
             <Border Background='#2A2A2A' CornerRadius='26' Padding='20,12'>
               <StackPanel Orientation='Horizontal'>
                 <TextBlock Text='&#xE721;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
@@ -3313,6 +3913,7 @@ namespace AnikiHelper.Services.Spotify
               </StackPanel>
             </Border>
           </Button>
+          </Grid>
           <StackPanel x:Name='SearchSection' Visibility='Collapsed' Margin='0,0,0,18'>
             <Button x:Name='SearchHeader' Style='{StaticResource RowBtn}'>
               <Grid>
@@ -3359,6 +3960,28 @@ namespace AnikiHelper.Services.Spotify
       <TextBlock Margin='0,28,0,0' FontSize='18' Foreground='#8A8A8A' TextWrapping='Wrap'
                  Text='Controller: D-pad / left stick to move, A to select, B to close.'/>
     </StackPanel>
+
+    <Grid x:Name='RowMenuLayer' Visibility='Collapsed' Background='#59000000'>
+      <Border x:Name='RowMenu' HorizontalAlignment='Left' VerticalAlignment='Top' Width='360'
+              Background='#F5242424' CornerRadius='12' Padding='8' BorderBrush='#33FFFFFF' BorderThickness='1'>
+        <StackPanel KeyboardNavigation.DirectionalNavigation='Cycle'>
+          <Button x:Name='MenuQueueBtn' Style='{StaticResource RowBtn}'>
+            <StackPanel Orientation='Horizontal'>
+              <TextBlock Text='&#xE8FD;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
+                         Foreground='#FFFFFF' VerticalAlignment='Center'/>
+              <TextBlock Text='Add to queue' FontSize='22' Foreground='#FFFFFF' Margin='14,0,0,0' VerticalAlignment='Center'/>
+            </StackPanel>
+          </Button>
+          <Button x:Name='MenuLikeBtn' Style='{StaticResource RowBtn}' Margin='0,4,0,0'>
+            <StackPanel Orientation='Horizontal'>
+              <TextBlock Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
+                         Foreground='#1DB954' VerticalAlignment='Center'/>
+              <TextBlock Text='Add to Liked Songs' FontSize='22' Foreground='#FFFFFF' Margin='14,0,0,0' VerticalAlignment='Center'/>
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Border>
+    </Grid>
 
     <Border x:Name='Toast' VerticalAlignment='Bottom' HorizontalAlignment='Center' Margin='0,0,0,26'
             Background='#F02A2A2A' CornerRadius='12' Padding='22,12' Visibility='Collapsed' IsHitTestVisible='False'>
