@@ -59,6 +59,8 @@ namespace AnikiHelper.Services.UI
             }
 
             hosts.Add(new WeakReference<FrameworkElement>(host));
+            host.Loaded += (s, e) => UpdatePlayState();
+            host.Unloaded += (s, e) => UpdatePlayState();
             UpdatePlayState();
             return host;
         }
@@ -217,9 +219,9 @@ namespace AnikiHelper.Services.UI
             for (var i = hosts.Count - 1; i >= 0; i--)
             {
                 FrameworkElement h;
-                if (!hosts[i].TryGetTarget(out h) || (!h.IsLoaded && PresentationSource.FromVisual(h) == null && h.Parent == null))
+                if (!hosts[i].TryGetTarget(out h))
                 {
-                    hosts.RemoveAt(i);
+                    hosts.RemoveAt(i);   // collected; hosts that are created but not on screen yet stay listed
                     continue;
                 }
 
