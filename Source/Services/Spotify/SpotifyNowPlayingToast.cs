@@ -27,7 +27,7 @@ namespace AnikiHelper.Services.Spotify
     internal sealed class SpotifyNowPlayingToast
     {
         private const double CardWidth = 420;
-        private const double CardHeight = 160;
+        private const double CardHeight = 184;
         private const double ShowSeconds = 6;
 
         private const int GwlExStyle = -20;
@@ -52,8 +52,10 @@ namespace AnikiHelper.Services.Spotify
         private Image art;
         private TextBlock titleText;
         private TextBlock artistText;
-        private Grid progressTrack;
-        private Rectangle progressFill;
+        private Canvas progressTrack;
+        private WaveProgressBar waveBar;
+        private double lastFrameT = -1;
+        private string accentFor;
         private TextBlock remainingText;
         private WaveText titleWave;
         private WaveText artistWave;
@@ -130,7 +132,15 @@ namespace AnikiHelper.Services.Spotify
             else
             {
                 art.Source = image;
-                backgroundArt.Source = (ImageSource)image ?? AnikiSpotifyPanelService.GetDefaultBackground();
+                if (image == null)
+                {
+                    backgroundArt.Source = AnikiSpotifyPanelService.GetDefaultBackground();
+                    waveBar.SetAccent(CoverColors.Fallback, window.IsVisible);
+                }
+                else
+                {
+                    ApplyCover(image, shownTitle);
+                }
             }
 
             Position();
@@ -192,10 +202,26 @@ namespace AnikiHelper.Services.Spotify
         private void OnRendering(object sender, EventArgs e)
         {
             var t = waveClock.Elapsed.TotalSeconds;
+            // ~50 fps is plenty for these slow waves and keeps this transparent window from
+            // redrawing every refresh (it shares the UI thread with the visualizer).
+            if (lastFrameT >= 0 && t - lastFrameT < 0.019)
+            {
+                return;
+            }
+
+            var dt = lastFrameT < 0 ? 0.02 : Math.Min(0.1, t - lastFrameT);
+            lastFrameT = t;
             titleWave.Animate(t);
             artistWave.Animate(t);
             brandWave.Animate(t);
             remainingWave.Animate(t);
+            waveBar.Draw(t, CurrentFraction(), playing, dt);
+        }
+
+        private double CurrentFraction()
+        {
+            var current = progressMs + (playing ? (DateTime.UtcNow - stampUtc).TotalMilliseconds : 0);
+            return durationMs > 0 ? Math.Max(0, Math.Min(1, current / durationMs)) : 0;
         }
 
         public void Hide()
@@ -263,8 +289,8 @@ namespace AnikiHelper.Services.Spotify
             art = (Image)card.FindName("Art");
             titleText = (TextBlock)card.FindName("TitleText");
             artistText = (TextBlock)card.FindName("ArtistText");
-            progressTrack = (Grid)card.FindName("ProgressTrack");
-            progressFill = (Rectangle)card.FindName("ProgressFill");
+            progressTrack = (Canvas)card.FindName("ProgressTrack");
+            waveBar = new WaveProgressBar(progressTrack);
             remainingText = (TextBlock)card.FindName("RemainingText");
             brandGlyph = (TextBlock)card.FindName("BrandGlyph");
             brandGlyph.Text = "";
@@ -394,8 +420,6 @@ namespace AnikiHelper.Services.Spotify
                 current = Math.Min(current, durationMs);
             }
 
-            var fraction = durationMs > 0 ? Math.Max(0, current / durationMs) : 0;
-            progressFill.Width = progressTrack.ActualWidth * fraction;
             var remaining = TimeSpan.FromMilliseconds(Math.Max(0, durationMs - current));
             remainingWave?.SetText(durationMs > 0
                 ? "-" + (int)remaining.TotalMinutes + ":" + remaining.Seconds.ToString("00")
@@ -411,7 +435,36 @@ namespace AnikiHelper.Services.Spotify
                 if (string.Equals(shownTitle, forTitle, StringComparison.Ordinal))
                 {
                     art.Source = image;
-                    backgroundArt.Source = image;
+                    ApplyCover(image, forTitle);
+                }
+            };
+
+            if (image.IsDownloading)
+            {
+                image.DownloadCompleted += (s, e) => apply();
+            }
+            else
+            {
+                apply();
+            }
+        }
+
+        /// <summary>Blurred backdrop + accent colour from the cover, once it has loaded.</summary>
+        private void ApplyCover(BitmapImage image, string forTitle)
+        {
+            Action apply = () =>
+            {
+                if (!string.Equals(shownTitle, forTitle, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                backgroundArt.Source = (ImageSource)CoverColors.Backdrop(image, 210, 92) ?? image;
+                var key = forTitle + "|" + image.UriSource;
+                if (key != accentFor)
+                {
+                    accentFor = key;
+                    waveBar.SetAccent(CoverColors.Accent(image), card.Opacity > 0.05);
                 }
             };
 
@@ -591,21 +644,13 @@ namespace AnikiHelper.Services.Spotify
         private const string CardXaml = @"
 <Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
-      Width='420' Height='160' Margin='20' Opacity='0'
+      Width='420' Height='184' Margin='20' Opacity='0'
       TextElement.FontFamily='Segoe UI Variable Display, Segoe UI'>
   <Grid.RenderTransform>
     <TranslateTransform x:Name='Slide'/>
   </Grid.RenderTransform>
   <Grid x:Name='ClipHost' Background='#FF202020'>
-    <Image x:Name='BgArt' Stretch='UniformToFill' RenderTransformOrigin='0.5,0.5'
-           RenderOptions.BitmapScalingMode='LowQuality'>
-      <Image.RenderTransform>
-        <ScaleTransform ScaleX='1.8' ScaleY='1.8'/>
-      </Image.RenderTransform>
-      <Image.Effect>
-        <BlurEffect Radius='70' KernelType='Gaussian' RenderingBias='Performance'/>
-      </Image.Effect>
-    </Image>
+    <Image x:Name='BgArt' Stretch='Fill' RenderOptions.BitmapScalingMode='Linear'/>
     <Border Background='#5C000000'/>
     <Border BorderBrush='#26FFFFFF' BorderThickness='1' CornerRadius='18'/>
     <Grid Margin='18,18,20,14'>
@@ -633,16 +678,13 @@ namespace AnikiHelper.Services.Spotify
           <TextBlock x:Name='ArtistText' FontSize='18' Foreground='#D9FFFFFF' TextTrimming='CharacterEllipsis' Margin='0,4,0,0'/>
         </StackPanel>
       </Grid>
-      <Grid Grid.Row='1' Grid.ColumnSpan='2' Margin='0,12,0,0'>
+      <Grid Grid.Row='1' Grid.ColumnSpan='2' Margin='0,2,0,0'>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width='*'/>
           <ColumnDefinition Width='Auto'/>
         </Grid.ColumnDefinitions>
-        <Grid x:Name='ProgressTrack' Height='5' VerticalAlignment='Center'>
-          <Border Background='#4DFFFFFF' CornerRadius='2.5'/>
-          <Rectangle x:Name='ProgressFill' HorizontalAlignment='Left' Fill='#FFFFFF' RadiusX='2.5' RadiusY='2.5' Width='0'/>
-        </Grid>
-        <TextBlock x:Name='RemainingText' Grid.Column='1' FontSize='16' Foreground='#FFFFFF' Margin='16,0,0,0' VerticalAlignment='Center'/>
+        <Canvas x:Name='ProgressTrack' Height='44'/>
+        <TextBlock x:Name='RemainingText' Grid.Column='1' FontSize='16' Foreground='#FFFFFF' Margin='16,25,0,0' VerticalAlignment='Top'/>
       </Grid>
     </Grid>
   </Grid>

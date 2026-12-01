@@ -150,6 +150,7 @@
     <Compile Include="Services\WebBrowser\YouTubeCastReceiver.cs" />
     <Compile Include="Services\Spotify\SpotifyApiClient.cs" />
     <Compile Include="Services\Spotify\SpotifyCoverLoader.cs" />
+    <Compile Include="Services\Spotify\WaveProgressBar.cs" />
     <Compile Include="Services\Library\LibraryListExporter.cs" />
     <Compile Include="Services\Library\GameFeatureImporter.cs" />
     <Compile Include="Services\Spotify\LocalMediaWatcher.cs" />
