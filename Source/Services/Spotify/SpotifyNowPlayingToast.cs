@@ -98,6 +98,9 @@ namespace AnikiHelper.Services.Spotify
         /// </summary>
         public Panel EmbedHost { get; set; }
 
+        /// <summary>Size of the card when drawn inside <see cref="EmbedHost"/> (1 = normal).</summary>
+        public double EmbedScale { get; set; } = 1;
+
         private bool embedded;
 
         private bool SurfaceVisible => embedded
@@ -348,6 +351,11 @@ namespace AnikiHelper.Services.Spotify
                 card.HorizontalAlignment = FromLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right;
                 card.VerticalAlignment = corner == ToastCorner.BottomLeft ? VerticalAlignment.Bottom : VerticalAlignment.Top;
                 card.Margin = new Thickness(24);
+                if (Math.Abs(EmbedScale - 1) > 0.001)
+                {
+                    card.LayoutTransform = new ScaleTransform(EmbedScale, EmbedScale);
+                }
+
                 Panel.SetZIndex(card, 1000);
                 Grid.SetRowSpan(card, 99);
                 Grid.SetColumnSpan(card, 99);
