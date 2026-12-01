@@ -7,12 +7,14 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -1618,6 +1620,49 @@ namespace AnikiHelper.Services.Spotify
 
         // ======================= window construction =======================
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DwmMargins
+        {
+            public int Left;
+            public int Right;
+            public int Top;
+            public int Bottom;
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref DwmMargins margins);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        /// <summary>See-through window composited by the desktop window manager on the GPU.</summary>
+        internal static void EnableCompositorTransparency(Window target, ILogger log)
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper(target).Handle;
+                var source = HwndSource.FromHwnd(hwnd);
+                if (source?.CompositionTarget != null)
+                {
+                    source.CompositionTarget.BackgroundColor = Colors.Transparent;
+                }
+
+                var margins = new DwmMargins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                var hr = DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+                // Windows 11: no rounded window corners or border around the (invisible) frame.
+                var noRound = 1;
+                DwmSetWindowAttribute(hwnd, 33, ref noRound, sizeof(int));
+                var noBorder = unchecked((int)0xFFFFFFFE);
+                DwmSetWindowAttribute(hwnd, 34, ref noBorder, sizeof(int));
+                log?.Info("[AnikiHelper][Spotify] Panel window composited by DWM (hr=0x" + hr.ToString("X") + ").");
+            }
+            catch (Exception ex)
+            {
+                log?.Warn(ex, "[AnikiHelper][Spotify] Couldn't set up compositor transparency.");
+            }
+        }
+
         private void EnsureWindow()
         {
             if (window != null)
@@ -1735,10 +1780,14 @@ namespace AnikiHelper.Services.Spotify
             setupSecondary.Click += (s, e) => OnSetupSecondary();
             progressTrack.SizeChanged += (s, e) => UpdateProgressBar();
 
+            // Transparency through the desktop compositor (on the GPU) instead of a WPF "layered"
+            // window: a layered window is drawn on the CPU and copied whole to Windows on every
+            // change and every step of the slide, which made the large panel open and close
+            // with stutter. Here the slide just moves an already-composited surface.
             window = new Window
             {
                 WindowStyle = WindowStyle.None,
-                AllowsTransparency = true,
+                AllowsTransparency = false,
                 Background = Brushes.Transparent,
                 ShowInTaskbar = false,
                 ResizeMode = ResizeMode.NoResize,
@@ -1746,6 +1795,7 @@ namespace AnikiHelper.Services.Spotify
                 ShowActivated = true,
                 Title = "Spotify"
             };
+            window.SourceInitialized += (s, e) => EnableCompositorTransparency(window, logger);
 
             sideToggleButton = (Button)root.FindName("SideToggleBtn");
             sideToggleButton.Content = "\uE76C";

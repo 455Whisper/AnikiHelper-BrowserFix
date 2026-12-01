@@ -198,6 +198,16 @@ namespace AnikiHelper.Services.UI
                     if (g != null)
                     {
                         g.Background = System.Windows.Media.Brushes.Transparent;
+                        // The theme also draws its background picture (the blue lines) as a
+                        // faded full-size layer just inside: hide it, or it covers the video.
+                        var hidden = HideThemeBackdropImages(g, 0);
+                        if (hidden == 0)
+                        {
+                            // Not laid out yet: try again once the page has its children.
+                            var panel = g;
+                            root.Dispatcher.BeginInvoke(new Action(() => HideThemeBackdropImages(panel, 0)),
+                                System.Windows.Threading.DispatcherPriority.Loaded);
+                        }
                     }
                 }
 
@@ -207,6 +217,43 @@ namespace AnikiHelper.Services.UI
             {
                 log?.Warn(ex, "[AnikiHelper][Silk] Backdrop failed for " + root.Name + ".");
             }
+        }
+
+        /// <summary>
+        /// Collapses the theme's faded background-picture layers (an image-filled Border with an
+        /// opacity mask) near the top of a page. Cards and covers sit deeper and are untouched.
+        /// </summary>
+        private static int HideThemeBackdropImages(DependencyObject parent, int depth)
+        {
+            var hidden = 0;
+            if (depth > 3)
+            {
+                return 0;
+            }
+
+            var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+            for (var i = 0; i < count; i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                var border = child as Border;
+                if (border != null && border.OpacityMask != null &&
+                    border.Background is System.Windows.Media.ImageBrush &&
+                    !Equals(border.Tag, "SilkBackdrop"))
+                {
+                    border.Visibility = Visibility.Collapsed;
+                    hidden++;
+                    continue;
+                }
+
+                hidden += HideThemeBackdropImages(child, depth + 1);
+            }
+
+            if (hidden > 0 && depth == 0)
+            {
+                log?.Info("[AnikiHelper][Silk] Hid " + hidden + " theme background picture layer(s) over the video.");
+            }
+
+            return hidden;
         }
 
         private static DependencyObject FindNamed(DependencyObject parent, string name)
