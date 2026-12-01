@@ -21,6 +21,7 @@ namespace AnikiHelper.Services.UI
         private readonly ILogger logger;
         private WeakReference lastFocus;
         private DispatcherTimer guard;
+        private WeakReference borderDim;
         private System.Reflection.PropertyInfo childOpenedProperty;
         private object childOpenedModel;
         private DateTime lastGuardLogUtc = DateTime.MinValue;
@@ -36,6 +37,11 @@ namespace AnikiHelper.Services.UI
             try
             {
                 EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnWindowUnloaded));
+                EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((s, e) =>
+                {
+                    ApplyDim();
+                    Later(40, ApplyDim);
+                }));
                 EventManager.RegisterClassHandler(typeof(UIElement), Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(OnGotFocus));
 
                 var main = Application.Current?.MainWindow;
@@ -57,7 +63,7 @@ namespace AnikiHelper.Services.UI
                 // our own windows (intro overlay, Spotify panel, toasts) count as its children - so the
                 // hub could dim with nothing open, and stay dim after the side menu closed. Only a
                 // visible Playnite menu/dialog should dim: clear the flag as soon as none is open.
-                guard = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
+                guard = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(80) };
                 guard.Tick += (s, e) => GuardDim();
                 guard.Start();
             }
@@ -102,6 +108,7 @@ namespace AnikiHelper.Services.UI
                 return;
             }
 
+            ApplyDim();
             Later(60, () => ClearStuckChildOpened(main));
             Later(600, () =>
             {
@@ -166,8 +173,66 @@ namespace AnikiHelper.Services.UI
         }
 
         /// <summary>Clears Playnite's dim flag whenever it's on but no Playnite menu/dialog is open.</summary>
+        /// <summary>
+        /// Drives Playnite's dim layer (BorderDim in the main window's template) directly: it is
+        /// shown exactly while a Playnite menu/dialog window is visible. Playnite's own trigger
+        /// follows its ChildOpened flag, which our windows keep flipping on and off - clearing the
+        /// flag after the fact made the dim flicker. A local value beats the template trigger.
+        /// </summary>
+        private void ApplyDim()
+        {
+            try
+            {
+                var main = Application.Current?.MainWindow;
+                if (main == null || !main.IsVisible)
+                {
+                    return;
+                }
+
+                if (borderDim == null || !borderDim.IsAlive)
+                {
+                    var found = main.Template?.FindName("BorderDim", main) as UIElement;
+                    if (found == null)
+                    {
+                        return;
+                    }
+
+                    borderDim = new WeakReference(found);
+                }
+
+                var dim = borderDim.Target as UIElement;
+                if (dim == null)
+                {
+                    return;
+                }
+
+                var want = PlayniteChildVisible(main) ? Visibility.Visible : Visibility.Collapsed;
+                if (dim.Visibility != want)
+                {
+                    dim.Visibility = want;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static bool PlayniteChildVisible(Window main)
+        {
+            foreach (Window other in Application.Current.Windows)
+            {
+                if (other != main && other.IsVisible && other.GetType().FullName.StartsWith("Playnite.", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private void GuardDim()
         {
+            ApplyDim();
             try
             {
                 var main = Application.Current?.MainWindow;

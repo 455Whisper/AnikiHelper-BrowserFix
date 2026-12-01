@@ -490,6 +490,7 @@ namespace AnikiHelper.Services.Spotify
                     lastActivateUtc = DateTime.UtcNow.AddMilliseconds(450);
                     window.BeginAnimation(Window.TopProperty, null);
                     window.Top = targetTop - window.Height;
+                    StartMouseGate();
                     window.Show();
                     window.Activate();
                     AcquireExclusiveController();
@@ -539,6 +540,8 @@ namespace AnikiHelper.Services.Spotify
 
                 closing = true;
                 IsOpen = false;
+                StopMouseGate();
+                SetMouseActive(false);
                 StopTimers();
                 CloseRowMenu(false);
                 HideQueueView();
@@ -583,6 +586,84 @@ namespace AnikiHelper.Services.Spotify
                 }
             });
         }
+
+        // ----- mouse gate: the panel only reacts to the mouse after it actually moves -----
+        // A pointer that is parked (or hidden after 5 s idle) over the panel used to light up
+        // whatever row/button sat under it. Hit-testing is off until the mouse moves while the
+        // panel is open, and goes off again after 5 s without movement or on controller input.
+        private DispatcherTimer mouseGate;
+        private CursorPoint mouseGateLast;
+        private DateTime mouseGateMoveUtc = DateTime.MinValue;
+        private DateTime mouseGateOpenedUtc = DateTime.MinValue;
+
+        private void StartMouseGate()
+        {
+            mouseGateOpenedUtc = DateTime.UtcNow;
+            mouseGateMoveUtc = DateTime.MinValue;
+            GetCursorPos(out mouseGateLast);
+            SetMouseActive(false);
+            if (mouseGate == null)
+            {
+                mouseGate = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(100) };
+                mouseGate.Tick += (s, e) => MouseGateTick();
+            }
+
+            mouseGate.Start();
+        }
+
+        private void StopMouseGate()
+        {
+            mouseGate?.Stop();
+        }
+
+        private void MouseGateTick()
+        {
+            try
+            {
+                CursorPoint p;
+                if (GetCursorPos(out p) && (p.X != mouseGateLast.X || p.Y != mouseGateLast.Y))
+                {
+                    mouseGateLast = p;
+                    mouseGateMoveUtc = DateTime.UtcNow;
+                }
+
+                var active = mouseGateMoveUtc > mouseGateOpenedUtc &&
+                             (DateTime.UtcNow - mouseGateMoveUtc).TotalSeconds < 5;
+                SetMouseActive(active);
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>Controller input: drop mouse hover until the mouse moves again.</summary>
+        private void MouseGateControllerUsed()
+        {
+            if (mouseGateMoveUtc != DateTime.MinValue)
+            {
+                mouseGateMoveUtc = DateTime.MinValue;
+                SetMouseActive(false);
+            }
+        }
+
+        private void SetMouseActive(bool active)
+        {
+            var host = window?.Content as UIElement;
+            if (host != null && host.IsHitTestVisible != active)
+            {
+                host.IsHitTestVisible = active;
+            }
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct CursorPoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out CursorPoint point);
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -1343,6 +1424,7 @@ namespace AnikiHelper.Services.Spotify
                 var wasOpen = IsOpen;
                 IsOpen = false;
                 closing = false;
+                StopMouseGate();
                 StopTimers();
                 ReleaseExclusiveController();
                 window = null;
@@ -3692,6 +3774,11 @@ namespace AnikiHelper.Services.Spotify
                 if (!IsOpen || window == null || keyboardSessionOpen)
                 {
                     return;
+                }
+
+                if (!state.IsFullPadState)
+                {
+                    MouseGateControllerUsed();
                 }
 
                 if (!window.IsActive && (state.ActivatePressed || state.DPadUpPressed || state.DPadDownPressed ||
