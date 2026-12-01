@@ -10,9 +10,59 @@ using System.Windows.Threading;
 namespace AnikiHelper.Services.UI
 {
     /// <summary>
+    /// One timeline shared by every background video (login screen, Welcome Hub, browser home):
+    /// where the wave "should" be right now. Each player jumps to it when it starts or resumes and
+    /// corrects small drift, so moving between screens looks like one continuous video. While the
+    /// login screen shows its video, the clock follows that video.
+    /// </summary>
+    public static class BackgroundVideoClock
+    {
+        private static DateTime epochUtc = DateTime.MinValue;
+        private static double periodSeconds;
+
+        /// <summary>Length of one loop of our players: the video minus the cross-fade overlap.</summary>
+        public static void SetDuration(double durationSeconds, double crossfadeSeconds)
+        {
+            if (durationSeconds <= crossfadeSeconds + 1)
+            {
+                return;
+            }
+
+            periodSeconds = durationSeconds - crossfadeSeconds;
+            if (epochUtc == DateTime.MinValue)
+            {
+                epochUtc = DateTime.UtcNow;
+            }
+        }
+
+        /// <summary>Make "now" be this position in the video (e.g. the login screen's player).</summary>
+        public static void SyncTo(double positionSeconds)
+        {
+            epochUtc = DateTime.UtcNow - TimeSpan.FromSeconds(Math.Max(0, positionSeconds));
+        }
+
+        /// <summary>Where the video should be now, or null before any video has loaded.</summary>
+        public static double? Position
+        {
+            get
+            {
+                if (periodSeconds <= 0 || epochUtc == DateTime.MinValue)
+                {
+                    return null;
+                }
+
+                var t = (DateTime.UtcNow - epochUtc).TotalSeconds % periodSeconds;
+                return t < 0 ? t + periodSeconds : t;
+            }
+        }
+    }
+
+    /// <summary>
     /// A muted, endlessly looping background video without a visible cut: two copies alternate,
     /// and shortly before the showing copy ends the waiting one (loaded at its first frame)
-    /// cross-fades in. Plays only while <see cref="ShouldPlay"/> says so (checked every second).
+    /// cross-fades in. Plays only while <see cref="ShouldPlay"/> says so (checked twice a second and whenever it
+    /// becomes visible), following <see cref="BackgroundVideoClock"/> so every screen using it
+    /// shows the same moment of the video.
     /// Used behind the Welcome Hub and the web browser's home screen.
     /// </summary>
     public sealed class LoopingVideoBackground : Grid
@@ -29,6 +79,7 @@ namespace AnikiHelper.Services.UI
         private bool swapping;
         private bool released;
         private Uri source;
+        private int driftTicks;
 
         /// <summary>Whether the video should be running right now (e.g. its screen is visible).</summary>
         public Func<bool> ShouldPlay { get; set; }
@@ -49,9 +100,10 @@ namespace AnikiHelper.Services.UI
 
             loopTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(100) };
             loopTimer.Tick += (s, e) => CheckLoop();
-            stateTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+            stateTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
             stateTimer.Tick += (s, e) => UpdatePlayState();
             stateTimer.Start();
+            IsVisibleChanged += (s, e) => UpdatePlayState();
         }
 
         public Uri Source
@@ -138,12 +190,8 @@ namespace AnikiHelper.Services.UI
             playing = value;
             if (value)
             {
+                AlignToClock(true);
                 showing.Play();
-                if (swapping)
-                {
-                    waiting.Play();
-                }
-
                 loopTimer.Start();
             }
             else
@@ -183,7 +231,54 @@ namespace AnikiHelper.Services.UI
             {
                 logger?.Warn("[AnikiHelper][BackgroundVideo] Video failed: " + e.ErrorException?.Message);
             };
+            copy.MediaOpened += (s, e) =>
+            {
+                if (copy.NaturalDuration.HasTimeSpan)
+                {
+                    BackgroundVideoClock.SetDuration(copy.NaturalDuration.TimeSpan.TotalSeconds, CrossfadeSeconds);
+                }
+
+                if (playing && ReferenceEquals(copy, showing) && !swapping)
+                {
+                    AlignToClock(true);
+                }
+            };
             return copy;
+        }
+
+        /// <summary>
+        /// Jump the showing copy to the shared timeline (always when starting, otherwise only when
+        /// it drifted more than a quarter second). A half-finished cross-fade is completed at once.
+        /// </summary>
+        private void AlignToClock(bool force)
+        {
+            var target = BackgroundVideoClock.Position;
+            if (!target.HasValue || !showing.NaturalDuration.HasTimeSpan)
+            {
+                return;
+            }
+
+            if (swapping)
+            {
+                FinishSwapNow();
+            }
+
+            var diff = Math.Abs(showing.Position.TotalSeconds - target.Value);
+            if (force || diff > 0.25)
+            {
+                showing.Position = TimeSpan.FromSeconds(target.Value);
+            }
+        }
+
+        private void FinishSwapNow()
+        {
+            waiting.BeginAnimation(OpacityProperty, null);
+            showing.BeginAnimation(OpacityProperty, null);
+            waiting.Opacity = 0;
+            waiting.Pause();
+            waiting.Position = TimeSpan.Zero;
+            showing.Opacity = videoOpacity;
+            swapping = false;
         }
 
         private void CheckLoop()
@@ -191,6 +286,13 @@ namespace AnikiHelper.Services.UI
             if (!playing || swapping || !showing.NaturalDuration.HasTimeSpan)
             {
                 return;
+            }
+
+            // Every ~3 s, pull back onto the shared timeline if this player drifted.
+            if (++driftTicks >= 30)
+            {
+                driftTicks = 0;
+                AlignToClock(false);
             }
 
             var remaining = showing.NaturalDuration.TimeSpan - showing.Position;
@@ -221,6 +323,11 @@ namespace AnikiHelper.Services.UI
             var fadeOut = new DoubleAnimation(videoOpacity, 0, duration);
             fadeOut.Completed += (s, e) =>
             {
+                if (!swapping || !ReferenceEquals(waiting, outgoing))
+                {
+                    return; // already finished early (resync)
+                }
+
                 // The old copy becomes the waiting one, parked at its first frame.
                 outgoing.BeginAnimation(OpacityProperty, null);
                 outgoing.Opacity = 0;

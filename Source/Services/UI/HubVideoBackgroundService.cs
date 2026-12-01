@@ -13,9 +13,12 @@ namespace AnikiHelper.Services.UI
     /// Plays the login screen's background video (looping, muted, no visible cut) behind the
     /// Welcome Hub instead of the hub's still image. The video is the one the login screen
     /// actually showed this session (so it follows the login video setting); if none was seen,
-    /// the theme's default Startup Video/Acceuil.mp4. Plays while the hub is on screen and
-    /// Playnite (any of its windows, e.g. the Spotify panel) is in front, and isn't covered by a
-    /// full-screen window (browser, visualizer). Settings.HubLoginVideoBackground turns it off.
+    /// the theme's default Startup Video/Acceuil.mp4. Plays the whole time Playnite (any of its
+    /// windows, e.g. the Spotify panel) is in front - also behind the login screen and library, so
+    /// the hub never fades in on a still frame - except while a full-screen window (browser,
+    /// visualizer) covers it. While the login screen's video shows, the shared clock follows it,
+    /// so login -> hub -> browser looks like one continuous video.
+    /// Settings.HubLoginVideoBackground turns it off.
     /// </summary>
     public sealed class HubVideoBackgroundService : IDisposable
     {
@@ -33,6 +36,7 @@ namespace AnikiHelper.Services.UI
         private LoopingVideoBackground background;
         private Border hiddenBackground;
         private Uri loginVideo;
+        private MediaElement loginMedia;
         private int loginScans;
         private bool disposed;
 
@@ -132,10 +136,15 @@ namespace AnikiHelper.Services.UI
                     var seen = FindLoginVideo(main);
                     if (seen != null)
                     {
-                        loginVideo = seen;
-                        logger?.Info("[AnikiHelper][HubVideo] Login video: " + Path.GetFileName(seen.LocalPath));
+                        loginMedia = seen;
+                        loginVideo = new Uri(LocalPathOf(seen));
+                        logger?.Info("[AnikiHelper][HubVideo] Login video: " + Path.GetFileName(loginVideo.LocalPath));
                     }
                 }
+
+                // While the login screen's video shows, the shared timeline follows it, so the
+                // hub (already playing behind it) continues from exactly that moment.
+                SyncClockToLoginScreen();
 
                 if (hubOverlay == null || !IsAttached(hubOverlay, main))
                 {
@@ -192,6 +201,34 @@ namespace AnikiHelper.Services.UI
             }
         }
 
+        private static string LocalPathOf(MediaElement media)
+        {
+            return media.Source.IsAbsoluteUri ? media.Source.LocalPath : media.Source.OriginalString;
+        }
+
+        private void SyncClockToLoginScreen()
+        {
+            try
+            {
+                if (loginMedia == null || !loginMedia.IsVisible || !loginMedia.NaturalDuration.HasTimeSpan)
+                {
+                    return;
+                }
+
+                var position = loginMedia.Position.TotalSeconds;
+                if (position <= 0.05)
+                {
+                    return; // stopped / not started yet
+                }
+
+                BackgroundVideoClock.SetDuration(loginMedia.NaturalDuration.TimeSpan.TotalSeconds, 0.6);
+                BackgroundVideoClock.SyncTo(position);
+            }
+            catch
+            {
+            }
+        }
+
         private bool HubShown()
         {
             return hubOverlay != null && hubOverlay.IsVisible && hubOverlay.Opacity > 0.01;
@@ -199,8 +236,10 @@ namespace AnikiHelper.Services.UI
 
         private bool ShouldPlay()
         {
+            // Not tied to the hub being visible: it keeps flowing behind the login screen and
+            // library so the hub never appears on a frozen frame.
             var main = Application.Current?.MainWindow;
-            if (main == null || main.WindowState == WindowState.Minimized || !HubShown())
+            if (main == null || main.WindowState == WindowState.Minimized)
             {
                 return false;
             }
@@ -280,7 +319,7 @@ namespace AnikiHelper.Services.UI
         }
 
         /// <summary>The visible login-screen MediaElement playing a Startup Video file.</summary>
-        private Uri FindLoginVideo(DependencyObject root)
+        private MediaElement FindLoginVideo(DependencyObject root)
         {
             if (root is LoopingVideoBackground)
             {
@@ -300,7 +339,7 @@ namespace AnikiHelper.Services.UI
                     !name.StartsWith("LuckyDay", StringComparison.OrdinalIgnoreCase) &&
                     File.Exists(path))
                 {
-                    return new Uri(path);
+                    return media;
                 }
             }
 

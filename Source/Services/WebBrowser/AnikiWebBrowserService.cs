@@ -1270,6 +1270,9 @@ namespace AnikiHelper.Services.WebBrowser
                 homeVideo.Source = backgroundVideo;
                 mainArea.Children.Add(homeVideo);
                 homeView.Background = Brushes.Transparent;
+                var homeVideoRef = homeVideo;
+                homeView.IsVisibleChanged += (s, e) => homeVideoRef.UpdatePlayState();
+                host.Activated += (s, e) => homeVideoRef.UpdatePlayState();
             }
 
             mainArea.Children.Add(homeView);
