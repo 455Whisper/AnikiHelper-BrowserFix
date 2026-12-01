@@ -735,8 +735,36 @@ namespace AnikiHelper.Services.InGameOverlay
             }
         }
 
+        private DateTime overlayShownUtc = DateTime.MinValue;
+
         public void ClearCurrentGame(Game game)
         {
+            // The game ended: an overlay that was open then must not be left behind over
+            // Playnite (it can't take focus there, so the controller could not close it).
+            var stoppedUtc = DateTime.UtcNow;
+            foreach (var delay in new[] { 700, 2000 })
+            {
+                var wait = delay;
+                Task.Run(async () =>
+                {
+                    await Task.Delay(wait).ConfigureAwait(false);
+                    System.Windows.Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            if (currentGame == null && overlayWindow != null && overlayWindow.IsVisible && overlayShownUtc < stoppedUtc)
+                            {
+                                logger?.Info("[AnikiHelper][Overlay] Game ended with the overlay still open: closing it.");
+                                HideOverlayImmediate();
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }));
+                });
+            }
+
             ResumeSuspendedGameProcess();
             Interlocked.Increment(ref overlayPreloadGeneration);
 
@@ -2202,6 +2230,8 @@ namespace AnikiHelper.Services.InGameOverlay
                 overlayWindow.Show();
             }
 
+            overlayShownUtc = DateTime.UtcNow;
+
             overlayWindow.Topmost = false;
             overlayWindow.Topmost = true;
 
@@ -2798,6 +2828,8 @@ namespace AnikiHelper.Services.InGameOverlay
             }
         }
 
+        private DateTime lastFocusRecoveryUtc = DateTime.MinValue;
+
         private bool IsOverlayWindowForeground(ControllerInput button)
         {
             try
@@ -2829,7 +2861,49 @@ namespace AnikiHelper.Services.InGameOverlay
                     $"IsActive={isActive}, IsKeyboardFocusWithin={isKeyboardFocusWithin}"
                 );
 
-                return isActive && isKeyboardFocusWithin;
+                if (isActive && isKeyboardFocusWithin)
+                {
+                    return true;
+                }
+
+                // Windows often refuses to hand focus to the overlay right after it opens over a
+                // game (or after the game has gone and Playnite is behind). The overlay is the
+                // topmost visible window, so take the input anyway - unless another window of
+                // ours (a dialog/child window opened from the overlay) is the one in front.
+                var otherOwnWindowInFront = false;
+                var visible = false;
+                var foreground = GetForegroundWindow();
+                overlayWindow.Dispatcher.Invoke(() =>
+                {
+                    visible = overlayWindow.IsVisible;
+                    var main = System.Windows.Application.Current?.MainWindow;
+                    foreach (Window other in System.Windows.Application.Current.Windows)
+                    {
+                        if (other == overlayWindow || other == main || !other.IsVisible)
+                        {
+                            continue;
+                        }
+
+                        if (new System.Windows.Interop.WindowInteropHelper(other).Handle == foreground)
+                        {
+                            otherOwnWindowInFront = true;
+                            break;
+                        }
+                    }
+                });
+
+                if (visible && !otherOwnWindowInFront)
+                {
+                    if (DateTime.UtcNow - lastFocusRecoveryUtc > TimeSpan.FromMilliseconds(800))
+                    {
+                        lastFocusRecoveryUtc = DateTime.UtcNow;
+                        QueueOverlayForegroundRecovery(overlayWindow, $"InputAccepted:{button}");
+                    }
+
+                    return true;
+                }
+
+                return false;
             }
             catch (Exception ex)
             {
