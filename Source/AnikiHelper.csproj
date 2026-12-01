@@ -170,6 +170,7 @@
     <Compile Include="Services\UI\FilterBackgroundService.cs" />
     <Compile Include="Services\UI\HubVideoBackgroundService.cs" />
     <Compile Include="Services\UI\LoopingVideoBackground.cs" />
+    <Compile Include="Services\UI\SilkBackground.cs" />
     <Compile Include="Services\UI\ImageMemoryCache.cs" />
     <Compile Include="Services\Video\FullscreenShutdownVideoHook.cs" />
     <Compile Include="Services\MediaGallery\AnikiMediaGameItem.cs" />
@@ -252,6 +253,15 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="app.config" />
+    <None Include="Assets\Backgrounds\Silk.mp4">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Assets\Backgrounds\Startup_Silk.mp4">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Assets\Backgrounds\NOTICE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="Assets\Spotify\default_bg.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

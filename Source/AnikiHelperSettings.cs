@@ -3572,6 +3572,14 @@ namespace AnikiHelper
 
         private bool hubVideoCenterPageEnabled = true;
         private bool hubLoginVideoBackground = true;
+        private bool silkBackgroundVideo = true;
+
+        /// <summary>Silk background (white satin ribbon) on the login screen, hub and browser, with a silver intro.</summary>
+        public bool SilkBackgroundVideo
+        {
+            get => silkBackgroundVideo;
+            set => SetValue(ref silkBackgroundVideo, value);
+        }
 
         /// <summary>Welcome Hub background: play the login screen's video instead of the still image.</summary>
         public bool HubLoginVideoBackground

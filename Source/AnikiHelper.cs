@@ -8697,6 +8697,11 @@ namespace AnikiHelper
                 logger,
                 () => anikiThemeSettingsService?.CurrentThemePath);
 
+            // Silk background: swap the login screen's video as it loads (registered before the
+            // fullscreen window is built).
+            global::AnikiHelper.Services.UI.SilkBackground.IsEnabled = () => Settings?.SilkBackgroundVideo == true;
+            global::AnikiHelper.Services.UI.SilkBackground.RegisterLoginVideoSwap(logger);
+
             hubVideoBackgroundService = new HubVideoBackgroundService(
                 api,
                 Settings,
@@ -20512,6 +20517,14 @@ namespace AnikiHelper
         private string GetStartupVideoPath()
         {
             var preferredFileName = GetLuckyStartupVideoFileName();
+
+            // Silk background: the intro in silver so it flows into the silk login screen.
+            if (string.Equals(preferredFileName, StartupVideoFileName, StringComparison.OrdinalIgnoreCase) &&
+                global::AnikiHelper.Services.UI.SilkBackground.Active &&
+                File.Exists(global::AnikiHelper.Services.UI.SilkBackground.IntroPath))
+            {
+                return global::AnikiHelper.Services.UI.SilkBackground.IntroPath;
+            }
 
             if (!string.Equals(preferredFileName, StartupVideoFileName, StringComparison.OrdinalIgnoreCase))
             {

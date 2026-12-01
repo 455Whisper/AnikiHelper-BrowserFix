@@ -1086,6 +1086,15 @@
                                                        TextWrapping="Wrap"
                                                        Margin="24,0,0,8"/>
 
+                                            <CheckBox Content="Silk background (login screen, intro, hub &amp; browser)"
+                                                      IsChecked="{Binding Settings.SilkBackgroundVideo, UpdateSourceTrigger=PropertyChanged}"
+                                                      Margin="0,10,0,4"/>
+
+                                            <TextBlock Text="A glossy white silk ribbon with glints (60 fps loop) replaces the login screen video, and the start-up intro turns silver to match. Applies from the next start. Turn off to use the theme's login video."
+                                                       Style="{StaticResource SmallNoteText}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="24,0,0,8"/>
+
                                             <CheckBox Content="{DynamicResource HubVideoCenterPage_Enable}"
                                                       IsChecked="{Binding Settings.HubVideoCenterPageEnabled, UpdateSourceTrigger=PropertyChanged}"
                                                       Margin="0,10,0,4"/>

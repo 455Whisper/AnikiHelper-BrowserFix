@@ -62,6 +62,11 @@ namespace AnikiHelper.Services.UI
                     return null;
                 }
 
+                if (SilkBackground.Active)
+                {
+                    return SilkBackground.VideoUri;
+                }
+
                 return loginVideo ?? DefaultVideo();
             }
         }
@@ -178,7 +183,9 @@ namespace AnikiHelper.Services.UI
                     return;
                 }
 
-                var source = loginVideo ?? (HubShown() || loginScans >= MaxLoginScans ? DefaultVideo() : null);
+                var source = SilkBackground.Active
+                    ? SilkBackground.VideoUri
+                    : loginVideo ?? (HubShown() || loginScans >= MaxLoginScans ? DefaultVideo() : null);
                 if (source == null)
                 {
                     return;
@@ -343,15 +350,9 @@ namespace AnikiHelper.Services.UI
             var media = root as MediaElement;
             if (media != null && media.IsVisible && media.Source != null)
             {
-                var path = media.Source.IsAbsoluteUri ? media.Source.LocalPath : media.Source.OriginalString;
-                var name = Path.GetFileName(path) ?? string.Empty;
-                if (path.IndexOf("Startup Video", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) &&
-                    !name.StartsWith("Startup", StringComparison.OrdinalIgnoreCase) &&
-                    !name.StartsWith("Shutdown", StringComparison.OrdinalIgnoreCase) &&
-                    !name.StartsWith("Glitch", StringComparison.OrdinalIgnoreCase) &&
-                    !name.StartsWith("LuckyDay", StringComparison.OrdinalIgnoreCase) &&
-                    File.Exists(path))
+                // The theme's login video, or Silk once it has been swapped in.
+                var path = SilkBackground.PathOf(media);
+                if ((SilkBackground.IsThemeLoginVideo(path) || SilkBackground.IsSilk(path)) && File.Exists(path))
                 {
                     return media;
                 }
