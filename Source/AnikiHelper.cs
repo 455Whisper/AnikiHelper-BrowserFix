@@ -294,6 +294,7 @@ namespace AnikiHelper
         private int deferredSteamUpdateCacheStartupPrompt;
         private readonly AnikiThemeSettingsService anikiThemeSettingsService;
         private readonly FilterBackgroundService filterBackgroundService;
+        private readonly HubVideoBackgroundService hubVideoBackgroundService;
         private readonly AnikiScreenSaverService screenSaverService;
         private readonly NavigationFixService horizontalFocusFixService;
         private readonly KonamiCodeService konamiCodeService;
@@ -8691,6 +8692,12 @@ namespace AnikiHelper
                 GetPluginUserDataPath());
 
             filterBackgroundService = new FilterBackgroundService(
+                api,
+                Settings,
+                logger,
+                () => anikiThemeSettingsService?.CurrentThemePath);
+
+            hubVideoBackgroundService = new HubVideoBackgroundService(
                 api,
                 Settings,
                 logger,
@@ -21312,6 +21319,7 @@ namespace AnikiHelper
                         anikiThemeSettingsService?.LoadAndApply();
                         ApplySteamBannerResetMigration();
                         filterBackgroundService?.Start();
+                        hubVideoBackgroundService?.Start();
                         screenSaverService?.Start();
                         DebugLog($"[AnikiHelper][OnApplicationStarted] anikiThemeSettingsService.LoadAndApply + migrations + filter backgrounds + ScreenSaver took {sw.ElapsedMilliseconds}ms");
                     }
@@ -23471,6 +23479,7 @@ namespace AnikiHelper
             try { navigationSettleTimer?.Stop(); } catch { }
             try { anikiThemeSettingsService?.StopFocusedCoverOverlay(); } catch { }
             try { filterBackgroundService?.Stop(); } catch { }
+            try { hubVideoBackgroundService?.Dispose(); } catch { }
             try { screenSaverService?.Dispose(); } catch { }
             try { videoLibraryManagerWindow?.Close(); } catch { }
             videoLibraryManagerWindow = null;

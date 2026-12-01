@@ -3571,6 +3571,14 @@ namespace AnikiHelper
         }
 
         private bool hubVideoCenterPageEnabled = true;
+        private bool hubLoginVideoBackground = true;
+
+        /// <summary>Welcome Hub background: play the login screen's video instead of the still image.</summary>
+        public bool HubLoginVideoBackground
+        {
+            get => hubLoginVideoBackground;
+            set => SetValue(ref hubLoginVideoBackground, value);
+        }
         public bool HubVideoCenterPageEnabled
         {
             get => hubVideoCenterPageEnabled;
