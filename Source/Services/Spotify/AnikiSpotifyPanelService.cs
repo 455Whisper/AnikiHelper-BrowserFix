@@ -43,6 +43,15 @@ namespace AnikiHelper.Services.Spotify
 
         /// <summary>Opened from a song's source: name and cover still have to be fetched.</summary>
         public bool NeedsDetails { get; set; }
+
+        /// <summary>Album rows (X opens them like playlists).</summary>
+        public bool IsAlbum { get; set; }
+
+        /// <summary>Song rows: the album the song is on (X opens it).</summary>
+        public string AlbumUri { get; set; }
+
+        /// <summary>Playlist owner / album artists, shown under the big cover.</summary>
+        public string Owner { get; set; }
     }
 
     /// <summary>
@@ -140,6 +149,11 @@ namespace AnikiHelper.Services.Spotify
         private ItemsControl playlistTracksList;
         private readonly ObservableCollection<SpotifyListItem> playlistTracks = new ObservableCollection<SpotifyListItem>();
         private IInputElement playlistReturnFocus;
+        private TextBlock playlistAuthor;
+        private TextBlock playlistCoverGlyph;
+        private SpotifyListItem openedItem;      // what the playlist/album view shows
+        private SpotifyListItem parentItem;      // playlist to go back to (album opened from it)
+        private int parentFocusIndex;
         private double playlistReturnOffset;
         private int playlistLoadVersion;
         private HashSet<string> hiddenPlaylists;
@@ -1205,6 +1219,8 @@ namespace AnikiHelper.Services.Spotify
             playlistCover = (Image)root.FindName("PlaylistCover");
             playlistTitle = (TextBlock)root.FindName("PlaylistTitle");
             playlistSubtitle = (TextBlock)root.FindName("PlaylistSubtitle");
+            playlistAuthor = (TextBlock)root.FindName("PlaylistAuthor");
+            playlistCoverGlyph = (TextBlock)root.FindName("PlaylistCoverGlyph");
             playlistStatus = (TextBlock)root.FindName("PlaylistStatus");
             playlistTracksList = (ItemsControl)root.FindName("PlaylistTracks");
             playlistTracksList.ItemsSource = playlistTracks;
@@ -1633,6 +1649,7 @@ namespace AnikiHelper.Services.Spotify
                         Subtitle = "Song • " + (artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty),
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
                         TrackUri = uri,
+                        AlbumUri = (string)track["album"]?["uri"],
                         Play = new RelayCommand(async () => await PlayUrisAsync(uri))
                     });
                 }
@@ -1660,6 +1677,8 @@ namespace AnikiHelper.Services.Spotify
                         Subtitle = "Album • " + (artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty),
                         ImageUrl = PickImage(album["images"] as JArray, 64),
                         ContextUri = uri,
+                        IsAlbum = true,
+                        Owner = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : null,
                         Play = new RelayCommand(async () => await PlayContextAsync(uri, null))
                     });
                 }
@@ -1678,6 +1697,7 @@ namespace AnikiHelper.Services.Spotify
                     {
                         Title = (string)playlist["name"],
                         Subtitle = "Playlist • " + ((string)playlist["owner"]?["display_name"] ?? string.Empty),
+                        Owner = (string)playlist["owner"]?["display_name"],
                         ImageUrl = PickImage(playlist["images"] as JArray, 64),
                         ContextUri = uri,
                         PlaylistId = (string)playlist["id"],
@@ -2616,6 +2636,7 @@ namespace AnikiHelper.Services.Spotify
                     playable = playable || (!string.IsNullOrEmpty(contextUri) && contextType == "collection");
                     recentItems.Add(new SpotifyListItem
                     {
+                        AlbumUri = (string)track["album"]?["uri"],
                         Title = trackName,
                         Subtitle = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty,
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
@@ -2689,6 +2710,7 @@ namespace AnikiHelper.Services.Spotify
                         {
                             Title = (string)playlist["name"],
                             Subtitle = "Playlist" + (string.IsNullOrEmpty(owner) ? string.Empty : " • " + owner),
+                            Owner = owner,
                             ImageUrl = PickImage(playlist["images"] as JArray, 64),
                             PlaylistId = playlistId,
                             ContextUri = uri,
@@ -2919,6 +2941,7 @@ namespace AnikiHelper.Services.Spotify
             var images = (item["album"]?["images"] as JArray) ?? (item["images"] as JArray) ?? (item["show"]?["images"] as JArray);
             return new SpotifyListItem
             {
+                AlbumUri = (string)item["album"]?["uri"],
                 Title = (string)item["name"],
                 Subtitle = (nowPlaying ? "Now playing  •  " : string.Empty) + subtitle,
                 ImageUrl = PickImage(images, 64),
@@ -2963,6 +2986,7 @@ namespace AnikiHelper.Services.Spotify
 
             menuItem = item;
             menuReturnFocus = focused;
+            focused.Tag = "MenuOpen"; // keep the song outlined while its menu is open
             lastBackUtc = DateTime.UtcNow; // the same Y press can arrive twice; don't close at once
             rowMenuLayer.Visibility = Visibility.Visible;
             rowMenuLayer.UpdateLayout();
@@ -2991,6 +3015,11 @@ namespace AnikiHelper.Services.Spotify
             rowMenuLayer.Visibility = Visibility.Collapsed;
             var back = menuReturnFocus as UIElement;
             menuReturnFocus = null;
+            var row = back as FrameworkElement;
+            if (row != null && Equals(row.Tag, "MenuOpen"))
+            {
+                row.ClearValue(FrameworkElement.TagProperty);
+            }
             if (restoreFocus && back != null && back.IsVisible)
             {
                 FocusLater(back);
@@ -3118,8 +3147,9 @@ namespace AnikiHelper.Services.Spotify
         }
 
         /// <summary>
-        /// X on a list row: open a playlist / Liked Songs row, or the playlist a Recently played
-        /// song came from. Returns false when no list row is focused (X then toggles shuffle).
+        /// X on a list row: open a playlist / Liked Songs / album row; on a song, open the playlist
+        /// it was played from (Recently played) or else its album. Returns false when no list row
+        /// is focused (X then toggles shuffle). From inside a playlist, B comes back to it.
         /// </summary>
         private bool TryOpenFocusedPlaylist()
         {
@@ -3136,32 +3166,70 @@ namespace AnikiHelper.Services.Spotify
             }
 
             SpotifyListItem target = null;
-            if (!string.IsNullOrEmpty(item.ContextUri) && (item.IsLiked || !string.IsNullOrEmpty(item.PlaylistId)))
+            if (!string.IsNullOrEmpty(item.ContextUri) && (item.IsLiked || item.IsAlbum || !string.IsNullOrEmpty(item.PlaylistId)))
             {
                 target = item;
             }
-            else if (!string.IsNullOrEmpty(item.SourceContextUri))
+            else if (!string.IsNullOrEmpty(item.SourceContextUri) && item.SourceContextType != "album")
             {
                 target = PlaylistItemForContext(item.SourceContextUri);
             }
 
+            if (target == null && !string.IsNullOrEmpty(item.AlbumUri))
+            {
+                target = AlbumItemFor(item.AlbumUri);
+            }
+
             if (target == null)
             {
-                ShowToast(item.SourceContextType == "album"
-                    ? "That song was played from an album, not a playlist."
-                    : "There's no playlist to open for that.");
+                ShowToast("There's no playlist or album to open for that.");
                 return true;
             }
 
-            if (IsQueueViewOpen)
+            if (IsPlaylistViewOpen && openedItem != null)
             {
-                HideQueueView();
+                if (target.ContextUri == openedItem.ContextUri)
+                {
+                    return true; // already showing it
+                }
+
+                // Opened from inside a playlist/album: B comes back here, on this song.
+                parentItem = openedItem;
+                parentFocusIndex = playlistTracks.IndexOf(item);
+            }
+            else
+            {
+                parentItem = null;
+                playlistReturnFocus = focused;
+                playlistReturnOffset = listScroll.VerticalOffset;
+                if (IsQueueViewOpen)
+                {
+                    // From the queue: B lands back on the Queue button in the library.
+                    HideQueueView();
+                    playlistReturnFocus = queueButton;
+                    playlistReturnOffset = 0;
+                }
             }
 
-            playlistReturnFocus = focused;
-            playlistReturnOffset = listScroll.VerticalOffset;
             var t = OpenPlaylistAsync(target);
             return true;
+        }
+
+        private static SpotifyListItem AlbumItemFor(string albumUri)
+        {
+            const string prefix = "spotify:album:";
+            if (string.IsNullOrEmpty(albumUri) || !albumUri.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return new SpotifyListItem
+            {
+                Title = "Album",
+                ContextUri = albumUri,
+                IsAlbum = true,
+                NeedsDetails = true
+            };
         }
 
         private SpotifyListItem PlaylistItemForContext(string contextUri)
@@ -3204,32 +3272,49 @@ namespace AnikiHelper.Services.Spotify
             };
         }
 
-        private async Task OpenPlaylistAsync(SpotifyListItem playlist)
+        private void SetHeaderCover(string url)
         {
-            var version = ++playlistLoadVersion;
-            playlistTracks.Clear();
-            playlistTitle.Text = playlist.Title;
-            playlistSubtitle.Text = "Loading...";
-            playlistStatus.Visibility = Visibility.Collapsed;
             playlistCover.Source = null;
-            if (!string.IsNullOrEmpty(playlist.ImageUrl))
+            if (!string.IsNullOrEmpty(url))
             {
                 try
                 {
-                    playlistCover.Source = new BitmapImage(new Uri(playlist.ImageUrl));
+                    playlistCover.Source = new BitmapImage(new Uri(url));
                 }
                 catch
                 {
                 }
             }
 
+            playlistCoverGlyph.Visibility = playlistCover.Source == null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async Task OpenPlaylistAsync(SpotifyListItem playlist, int focusIndex = 0)
+        {
+            var version = ++playlistLoadVersion;
+            openedItem = playlist;
+            playlistTracks.Clear();
+            playlistTitle.Text = playlist.Title;
+            playlistAuthor.Text = playlist.IsLiked ? "Your library" : (playlist.Owner ?? string.Empty);
+            playlistAuthor.Visibility = string.IsNullOrEmpty(playlistAuthor.Text) ? Visibility.Collapsed : Visibility.Visible;
+            playlistSubtitle.Text = "Loading...";
+            playlistStatus.Visibility = Visibility.Collapsed;
+            playlistCoverGlyph.Text = playlist.IsLiked ? "\uEB52" : "\uE8D6";
+            SetHeaderCover(playlist.IsLiked ? null : PickLargeImage(playlist));
+
             libraryView.Visibility = Visibility.Collapsed;
             playlistView.Visibility = Visibility.Visible;
             listScroll.ScrollToVerticalOffset(0);
 
-            if (playlist.NeedsDetails && !string.IsNullOrEmpty(playlist.PlaylistId))
+            var albumId = playlist.IsAlbum ? playlist.ContextUri.Substring("spotify:album:".Length) : null;
+            string albumCover = null;
+            if (playlist.IsAlbum || (playlist.NeedsDetails && !string.IsNullOrEmpty(playlist.PlaylistId)) || !playlist.IsLiked)
             {
-                var details = await api.SendAsync(HttpMethod.Get, "/playlists/" + playlist.PlaylistId + "?fields=name,images");
+                // Name, cover (large) and owner / artists for the header.
+                var detailsPath = playlist.IsAlbum
+                    ? "/albums/" + albumId
+                    : "/playlists/" + playlist.PlaylistId + "?fields=name,images,owner(display_name)";
+                var details = await api.SendAsync(HttpMethod.Get, detailsPath);
                 if (version != playlistLoadVersion || !IsPlaylistViewOpen)
                 {
                     return;
@@ -3237,26 +3322,34 @@ namespace AnikiHelper.Services.Spotify
 
                 if (details.Ok)
                 {
-                    playlist.Title = (string)details.Body?["name"] ?? playlist.Title;
-                    playlist.ImageUrl = PickImage(details.Body?["images"] as JArray, 64);
+                    var body = details.Body;
+                    playlist.Title = (string)body?["name"] ?? playlist.Title;
+                    var large = PickImage(body?["images"] as JArray, 600);
+                    playlist.ImageUrl = PickImage(body?["images"] as JArray, 64) ?? playlist.ImageUrl;
+                    if (playlist.IsAlbum)
+                    {
+                        var artists = body?["artists"] as JArray;
+                        playlist.Owner = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : playlist.Owner;
+                        albumCover = playlist.ImageUrl;
+                    }
+                    else
+                    {
+                        playlist.Owner = (string)body?["owner"]?["display_name"] ?? playlist.Owner;
+                    }
+
                     playlist.NeedsDetails = false;
                     playlistTitle.Text = playlist.Title;
-                    if (!string.IsNullOrEmpty(playlist.ImageUrl))
-                    {
-                        try
-                        {
-                            playlistCover.Source = new BitmapImage(new Uri(playlist.ImageUrl));
-                        }
-                        catch
-                        {
-                        }
-                    }
+                    playlistAuthor.Text = playlist.Owner ?? string.Empty;
+                    playlistAuthor.Visibility = string.IsNullOrEmpty(playlistAuthor.Text) ? Visibility.Collapsed : Visibility.Visible;
+                    SetHeaderCover(large ?? playlist.ImageUrl);
                 }
             }
 
             var next = playlist.IsLiked
                 ? "/me/tracks?limit=50"
-                : "/playlists/" + playlist.PlaylistId + "/items?limit=50&additional_types=track,episode";
+                : playlist.IsAlbum
+                    ? "/albums/" + albumId + "/tracks?limit=50"
+                    : "/playlists/" + playlist.PlaylistId + "/items?limit=50&additional_types=track,episode";
             var pages = 0;
             var total = 0;
             try
@@ -3273,7 +3366,7 @@ namespace AnikiHelper.Services.Spotify
                     if (!page.Ok)
                     {
                         logger?.Warn("[AnikiHelper][Spotify] Opening playlist '" + playlist.Title + "' failed: HTTP " + page.Status);
-                        if (pages == 1 && !playlist.IsLiked && (page.Status == 403 || page.Status == 404))
+                        if (pages == 1 && !playlist.IsLiked && !playlist.IsAlbum && (page.Status == 403 || page.Status == 404))
                         {
                             // Spotify won't let this app read it: hide it so it isn't offered again.
                             ClosePlaylistView();
@@ -3302,7 +3395,9 @@ namespace AnikiHelper.Services.Spotify
                     total = (int?)page.Body?["total"] ?? total;
                     foreach (var entry in (page.Body?["items"] as JArray) ?? new JArray())
                     {
-                        var track = (entry["item"] as JObject) ?? (entry["track"] as JObject);
+                        // Playlist rows wrap the song ("item"/"track"); album rows are the song itself.
+                        var track = (entry["item"] as JObject) ?? (entry["track"] as JObject) ??
+                                    (playlist.IsAlbum ? entry as JObject : null);
                         var trackUri = (string)track?["uri"];
                         if (track == null || string.IsNullOrEmpty(trackUri))
                         {
@@ -3314,6 +3409,7 @@ namespace AnikiHelper.Services.Spotify
                             ? string.Join(", ", artists.Select(a => (string)a["name"]))
                             : (string)track["show"]?["name"] ?? string.Empty;
                         var images = (track["album"]?["images"] as JArray) ?? (track["images"] as JArray);
+                        var rowImage = PickImage(images, 64) ?? albumCover;
                         var position = playlistTracks.Count;
                         var isLocal = (bool?)track["is_local"] == true;
                         var context = playlist.ContextUri;
@@ -3321,9 +3417,10 @@ namespace AnikiHelper.Services.Spotify
                         var byPosition = !playlist.IsLiked;
                         playlistTracks.Add(new SpotifyListItem
                         {
+                            AlbumUri = (string)track["album"]?["uri"] ?? (playlist.IsAlbum ? playlist.ContextUri : null),
                             Title = name,
                             Subtitle = subtitle,
-                            ImageUrl = PickImage(images, 64),
+                            ImageUrl = rowImage,
                             TrackUri = isLocal ? null : trackUri,
                             Play = new RelayCommand(async () =>
                             {
@@ -3339,10 +3436,12 @@ namespace AnikiHelper.Services.Spotify
                         });
                     }
 
-                    playlistSubtitle.Text = (total > 0 ? total : playlistTracks.Count) + " songs  •  B to go back";
-                    if (pages == 1)
+                    var count = total > 0 ? total : playlistTracks.Count;
+                    playlistSubtitle.Text = (playlist.IsAlbum ? "Album  •  " : playlist.IsLiked ? string.Empty : "Playlist  •  ") +
+                                            count + (count == 1 ? " song" : " songs") + "  •  B to go back";
+                    if (pages == 1 || (focusIndex > 0 && focusIndex < playlistTracks.Count && focusIndex >= playlistTracks.Count - 50))
                     {
-                        FocusFirstTrackSoon();
+                        FocusTrackSoon(focusIndex < playlistTracks.Count ? focusIndex : 0);
                     }
 
                     next = RelativeApiPath((string)page.Body?["next"]);
@@ -3376,7 +3475,12 @@ namespace AnikiHelper.Services.Spotify
             return next.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? next.Substring(prefix.Length) : next;
         }
 
-        private void FocusFirstTrackSoon()
+        private static string PickLargeImage(SpotifyListItem item)
+        {
+            return item?.ImageUrl;
+        }
+
+        private void FocusTrackSoon(int index)
         {
             window?.Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -3385,7 +3489,13 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                var container = playlistTracksList.ItemContainerGenerator.ContainerFromIndex(0) as DependencyObject;
+                var target = Math.Max(0, Math.Min(index, playlistTracks.Count - 1));
+                if (target == 0)
+                {
+                    listScroll.ScrollToVerticalOffset(0); // show the big cover above the first song
+                }
+
+                var container = playlistTracksList.ItemContainerGenerator.ContainerFromIndex(target) as DependencyObject;
                 var button = container != null ? FindChild<ButtonBase>(container) : null;
                 if (button != null)
                 {
@@ -3432,6 +3542,17 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
+            if (parentItem != null)
+            {
+                // An album opened from inside a playlist: go back to that playlist, on the song.
+                var parent = parentItem;
+                var index = parentFocusIndex;
+                parentItem = null;
+                var t = OpenPlaylistAsync(parent, Math.Max(0, index));
+                return;
+            }
+
+            openedItem = null;
             playlistLoadVersion++;
             playlistView.Visibility = Visibility.Collapsed;
             libraryView.Visibility = Visibility.Visible;
@@ -3946,6 +4067,10 @@ namespace AnikiHelper.Services.Spotify
                 <Setter TargetName='Bd' Property='Background' Value='#2EFFFFFF'/>
                 <Setter TargetName='Bd' Property='BorderBrush' Value='#1DB954'/>
               </Trigger>
+              <Trigger Property='Tag' Value='MenuOpen'>
+                <Setter TargetName='Bd' Property='Background' Value='#2EFFFFFF'/>
+                <Setter TargetName='Bd' Property='BorderBrush' Value='#1DB954'/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -4035,19 +4160,30 @@ namespace AnikiHelper.Services.Spotify
                     PanningMode='VerticalOnly'>
         <Grid>
         <StackPanel x:Name='PlaylistView' Margin='24,18,24,28' Visibility='Collapsed'>
-          <Grid Margin='12,0,12,14'>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width='Auto'/>
-              <ColumnDefinition Width='*'/>
-            </Grid.ColumnDefinitions>
-            <Border Width='96' Height='96' CornerRadius='8' Background='#2A2A2A' ClipToBounds='True'>
-              <Image x:Name='PlaylistCover' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+          <StackPanel Margin='12,6,12,22' HorizontalAlignment='Center'>
+            <Border Width='280' Height='280' CornerRadius='10' HorizontalAlignment='Center' ClipToBounds='True'>
+              <Border.Background>
+                <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                  <GradientStop Color='#4B2FD1' Offset='0'/>
+                  <GradientStop Color='#8C8CF0' Offset='1'/>
+                </LinearGradientBrush>
+              </Border.Background>
+              <Border.Effect>
+                <DropShadowEffect BlurRadius='28' ShadowDepth='6' Opacity='0.55'/>
+              </Border.Effect>
+              <Grid>
+                <TextBlock x:Name='PlaylistCoverGlyph' Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets'
+                           FontSize='96' Foreground='#FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                <Image x:Name='PlaylistCover' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+              </Grid>
             </Border>
-            <StackPanel Grid.Column='1' Margin='20,0,0,0' VerticalAlignment='Center'>
-              <TextBlock x:Name='PlaylistTitle' FontSize='30' FontWeight='Bold' Foreground='#FFFFFF' TextTrimming='CharacterEllipsis'/>
-              <TextBlock x:Name='PlaylistSubtitle' FontSize='18' Foreground='#A7A7A7' Margin='0,4,0,0' TextTrimming='CharacterEllipsis'/>
-            </StackPanel>
-          </Grid>
+            <TextBlock x:Name='PlaylistTitle' FontSize='32' FontWeight='Bold' Foreground='#FFFFFF' Margin='0,20,0,0'
+                       HorizontalAlignment='Center' TextAlignment='Center' TextWrapping='Wrap' MaxWidth='680'/>
+            <TextBlock x:Name='PlaylistAuthor' FontSize='21' Foreground='#E0E0E0' Margin='0,6,0,0'
+                       HorizontalAlignment='Center' TextAlignment='Center' TextTrimming='CharacterEllipsis' MaxWidth='680'/>
+            <TextBlock x:Name='PlaylistSubtitle' FontSize='17' Foreground='#A7A7A7' Margin='0,6,0,0'
+                       HorizontalAlignment='Center' TextAlignment='Center' TextTrimming='CharacterEllipsis' MaxWidth='680'/>
+          </StackPanel>
           <ItemsControl x:Name='PlaylistTracks' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
                         KeyboardNavigation.DirectionalNavigation='Continue'/>
           <TextBlock x:Name='PlaylistStatus' Margin='12,16,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
