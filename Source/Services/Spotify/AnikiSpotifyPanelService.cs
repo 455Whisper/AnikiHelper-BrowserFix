@@ -238,7 +238,214 @@ namespace AnikiHelper.Services.Spotify
                 RunOnUi(() => NowPlayingChanged?.Invoke());
                 RunOnUi(OnLocalMediaChanged);
             };
+            mediaWatcher.TrackChanged += () => RunOnUi(OnLocalTrackChanged);
             var ignoredStart = mediaWatcher.StartAsync();
+        }
+
+        // ======================= instant song changes =======================
+        // Windows reports a new song the moment it starts (also when it is skipped from the phone
+        // while this PC plays). Spotify's Web API lags behind by a second or two, and answering
+        // straight away used to cache the *previous* song (stuck at 0:00) for up to a minute.
+        // Now: the card shows at once from Windows' info, then the Web API is re-asked a few times
+        // (at most ~5 requests over 7 s) until it reports the same song. When playback is on
+        // another device, one check is made right when the current song should end.
+
+        private static readonly int[] ConfirmDelaysMs = { 400, 900, 1500, 2300, 3200 };
+        private string expectedTitle;
+        private DateTime confirmUntilUtc = DateTime.MinValue;
+        private DispatcherTimer confirmTimer;
+        private int confirmStep;
+        private DispatcherTimer trackEndTimer;
+        private string trackEndUri;
+        private int trackEndRepeats;
+
+        private void OnLocalTrackChanged()
+        {
+            expectedTitle = mediaWatcher.Title;
+            confirmUntilUtc = DateTime.UtcNow.AddSeconds(7);
+            currentlyPlayingStale = true;
+            confirmStep = 0;
+            ShowInstantToast();
+            ScheduleConfirm();
+        }
+
+        private void ScheduleConfirm()
+        {
+            if (confirmTimer == null)
+            {
+                confirmTimer = new DispatcherTimer(DispatcherPriority.Background);
+                confirmTimer.Tick += async (s, e) =>
+                {
+                    confirmTimer.Stop();
+                    await ConfirmTrackAsync();
+                };
+            }
+
+            confirmTimer.Stop();
+            confirmTimer.Interval = TimeSpan.FromMilliseconds(ConfirmDelaysMs[Math.Min(confirmStep, ConfirmDelaysMs.Length - 1)]);
+            confirmTimer.Start();
+        }
+
+        private async Task ConfirmTrackAsync()
+        {
+            if (!api.IsSignedIn)
+            {
+                return;
+            }
+
+            JObject body = null;
+            try
+            {
+                currentlyPlayingStale = true;
+                body = await FetchCurrentlyPlayingAsync();
+            }
+            catch (Exception ex)
+            {
+                logger?.Debug("[AnikiHelper][Spotify] Song check failed: " + ex.Message);
+            }
+
+            var ok = MatchesExpected(body);
+            confirmStep++;
+            if (!ok && DateTime.UtcNow < confirmUntilUtc && confirmStep < ConfirmDelaysMs.Length)
+            {
+                ScheduleConfirm();
+                return;
+            }
+
+            if (!ok)
+            {
+                logger?.Info("[AnikiHelper][Spotify] Spotify still reports another song than Windows ('" + expectedTitle + "'); will re-check.");
+                currentlyPlayingStale = true;
+            }
+
+            confirmUntilUtc = DateTime.MinValue;
+            try { NowPlayingChanged?.Invoke(); } catch { }
+            if (IsOpen)
+            {
+                OnLocalMediaChanged();
+            }
+        }
+
+        private bool MatchesExpected(JObject body)
+        {
+            var expected = expectedTitle;
+            if (string.IsNullOrWhiteSpace(expected) || IsPlaceholderTitle(expected))
+            {
+                return true;
+            }
+
+            var name = (string)body?["item"]?["name"];
+            return !string.IsNullOrEmpty(name) && TitlesMatch(name, expected);
+        }
+
+        private static string NormTitle(string value)
+        {
+            return new string((value ?? string.Empty).ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+        }
+
+        private static bool TitlesMatch(string a, string b)
+        {
+            var x = NormTitle(a);
+            var y = NormTitle(b);
+            if (x.Length == 0 || y.Length == 0)
+            {
+                return x == y;
+            }
+
+            return x == y || (Math.Min(x.Length, y.Length) >= 4 && (x.StartsWith(y) || y.StartsWith(x)));
+        }
+
+        private static bool IsPlaceholderTitle(string value)
+        {
+            var t = (value ?? string.Empty).Trim();
+            return t.Equals("Spotify", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("Spotify Free", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("Spotify Premium", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("Advertisement", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The song card straight from Windows' info (title, artist, cover, position).</summary>
+        private async void ShowInstantToast()
+        {
+            try
+            {
+                Func<bool> allowed = () => !IsOpen && !signingIn && api.IsSignedIn && watchBaselineSet &&
+                                           mediaWatcher.IsPlaying && canShowNowPlaying?.Invoke() == true;
+                var title = mediaWatcher.Title;
+                if (!allowed() || string.IsNullOrWhiteSpace(title) || IsPlaceholderTitle(title))
+                {
+                    return;
+                }
+
+                var artist = mediaWatcher.Artist;
+                var cover = await mediaWatcher.SaveThumbnailAsync();
+                if (mediaWatcher.Title != title || !allowed())
+                {
+                    return;
+                }
+
+                nowPlayingToast.Show(title, artist, cover, mediaWatcher.PositionMs, mediaWatcher.DurationMs, true);
+            }
+            catch (Exception ex)
+            {
+                logger?.Debug("[AnikiHelper][Spotify] Instant song card failed: " + ex.Message);
+            }
+        }
+
+        /// <summary>One check right when the current song should end (playback on another device).</summary>
+        private void ScheduleTrackEnd(JObject body)
+        {
+            RunOnUi(() =>
+            {
+                if (trackEndTimer == null)
+                {
+                    trackEndTimer = new DispatcherTimer(DispatcherPriority.Background);
+                    trackEndTimer.Tick += (s, e) =>
+                    {
+                        trackEndTimer.Stop();
+                        currentlyPlayingStale = true;
+                        try { NowPlayingChanged?.Invoke(); } catch { }
+                        if (IsOpen)
+                        {
+                            OnLocalMediaChanged();
+                        }
+                    };
+                }
+
+                trackEndTimer.Stop();
+                var playing = (bool?)body?["is_playing"] ?? false;
+                var duration = (double?)body?["item"]?["duration_ms"];
+                var progress = (double?)body?["progress_ms"];
+                var uri = (string)body?["item"]?["uri"];
+                // Playing here: Windows reports the change itself.
+                if (!playing || !duration.HasValue || !progress.HasValue || (mediaWatcher != null && mediaWatcher.IsPlaying))
+                {
+                    return;
+                }
+
+                var remaining = duration.Value - progress.Value;
+                if (remaining < 0 || remaining > 3600000)
+                {
+                    return;
+                }
+
+                if (uri == trackEndUri && remaining < 2000)
+                {
+                    // Spotify still says the old song is at its end: a few more tries, spaced out.
+                    if (++trackEndRepeats > 3)
+                    {
+                        return;
+                    }
+                }
+                else if (uri != trackEndUri)
+                {
+                    trackEndUri = uri;
+                    trackEndRepeats = 0;
+                }
+
+                trackEndTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(remaining + 1200, remaining < 2000 ? 2500 : 0));
+                trackEndTimer.Start();
+            });
         }
 
         private readonly LocalMediaWatcher mediaWatcher;
@@ -377,8 +584,17 @@ namespace AnikiHelper.Services.Spotify
             // on this PC, Windows reports changes, so the answer is reused until something changes
             // (checked anyway once a minute); otherwise (e.g. the phone is playing) every 15 s.
             var age = (DateTime.UtcNow - currentlyPlayingFetchedUtc).TotalSeconds;
-            var maxAge = mediaWatcher != null && mediaWatcher.HasSpotifySession ? 60 : 15;
-            if (currentlyPlayingTask != null && !currentlyPlayingStale && age < maxAge)
+            var cached = currentlyPlayingTask != null && currentlyPlayingTask.Status == TaskStatus.RanToCompletion
+                ? currentlyPlayingTask.Result
+                : null;
+            var cachedPlaying = (bool?)cached?["is_playing"] ?? false;
+            var localSession = mediaWatcher != null && mediaWatcher.HasSpotifySession;
+            // Playing on this PC: Windows reports every change, so a minute is plenty. Playing on
+            // another device (phone/speaker): 10 s, plus the check at the end of each song.
+            var maxAge = mediaWatcher != null && mediaWatcher.IsPlaying ? 60 : cachedPlaying ? 10 : localSession ? 60 : 15;
+            // Right after a song change, never reuse an answer that still names another song.
+            var outdated = DateTime.UtcNow < confirmUntilUtc && cached != null && !MatchesExpected(cached) && age >= 0.8;
+            if (currentlyPlayingTask != null && !currentlyPlayingStale && !outdated && age < maxAge)
             {
                 return WithProgress(await currentlyPlayingTask);
             }
@@ -415,7 +631,9 @@ namespace AnikiHelper.Services.Spotify
         private async Task<JObject> FetchCurrentlyPlayingNowAsync()
         {
             var result = await api.SendAsync(HttpMethod.Get, "/me/player/currently-playing?additional_types=episode");
-            return result.Body as JObject;
+            var body = result.Body as JObject;
+            ScheduleTrackEnd(body);
+            return body;
         }
 
         // ======================= open / close =======================

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Playnite.SDK;
@@ -21,6 +22,78 @@ namespace AnikiHelper.Services.Spotify
 
         /// <summary>Raised (on a background thread) when Spotify's song or play state changes.</summary>
         public event Action Changed;
+
+        /// <summary>Raised (on a background thread) when the song itself changes (title/artist).</summary>
+        public event Action TrackChanged;
+
+        // What Windows reports right now - instant, no Web API request.
+        private volatile string title;
+        private volatile string artist;
+        private volatile bool isPlaying;
+        private string lastTrackKey;
+        private GlobalSystemMediaTransportControlsSessionMediaProperties lastProps;
+        private TimeSpan position;
+        private TimeSpan duration;
+        private DateTimeOffset positionStamp;
+        private int thumbCounter;
+
+        public string Title { get { return title; } }
+        public string Artist { get { return artist; } }
+
+        /// <summary>True while the Spotify app on this PC reports that it is playing.</summary>
+        public bool IsPlaying { get { return session != null && isPlaying; } }
+
+        /// <summary>Song position from Windows' timeline (moved on while playing), in ms.</summary>
+        public double PositionMs
+        {
+            get
+            {
+                var p = position;
+                if (isPlaying && positionStamp != default(DateTimeOffset))
+                {
+                    p += DateTimeOffset.Now - positionStamp;
+                }
+
+                return Math.Max(0, Math.Min(p.TotalMilliseconds, duration.TotalMilliseconds > 0 ? duration.TotalMilliseconds : double.MaxValue));
+            }
+        }
+
+        public double DurationMs { get { return duration.TotalMilliseconds; } }
+
+        /// <summary>Saves the current cover from Windows to a temp file (a new name each time).</summary>
+        public async Task<string> SaveThumbnailAsync()
+        {
+            try
+            {
+                var thumb = lastProps?.Thumbnail;
+                if (thumb == null)
+                {
+                    return null;
+                }
+
+                var folder = Path.Combine(Path.GetTempPath(), "AnikiHelper", "NowPlaying");
+                Directory.CreateDirectory(folder);
+                foreach (var old in Directory.GetFiles(folder, "cover_*.img"))
+                {
+                    try { if ((DateTime.Now - File.GetLastWriteTime(old)).TotalMinutes > 2) File.Delete(old); } catch { }
+                }
+
+                var path = Path.Combine(folder, "cover_" + DateTime.Now.Ticks + "_" + (++thumbCounter) + ".img");
+                using (var ras = await thumb.OpenReadAsync())
+                using (var input = ras.AsStreamForRead())
+                using (var output = File.Create(path))
+                {
+                    await input.CopyToAsync(output);
+                }
+
+                return path;
+            }
+            catch (Exception ex)
+            {
+                logger?.Debug("[AnikiHelper][Spotify] Cover from Windows unavailable: " + ex.Message);
+                return null;
+            }
+        }
 
         /// <summary>True while the Spotify desktop app has a media session on this PC.</summary>
         public bool HasSpotifySession
@@ -80,7 +153,12 @@ namespace AnikiHelper.Services.Spotify
                 }
 
                 lastKey = null;
+                lastTrackKey = null;
                 Raise();
+                if (session != null)
+                {
+                    CheckForChange();
+                }
             }
             catch (Exception ex)
             {
@@ -110,13 +188,37 @@ namespace AnikiHelper.Services.Spotify
             {
                 var props = await current.TryGetMediaPropertiesAsync();
                 var playback = current.GetPlaybackInfo();
-                var key = (props?.Title ?? string.Empty) + "|" + (props?.Artist ?? string.Empty) + "|" + playback?.PlaybackStatus;
+                try
+                {
+                    var timeline = current.GetTimelineProperties();
+                    position = timeline.Position;
+                    duration = timeline.EndTime - timeline.StartTime;
+                    positionStamp = timeline.LastUpdatedTime;
+                }
+                catch
+                {
+                }
+
+                lastProps = props;
+                title = props?.Title;
+                artist = props?.Artist;
+                isPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+                var trackKey = (props?.Title ?? string.Empty) + "|" + (props?.Artist ?? string.Empty);
+                var key = trackKey + "|" + playback?.PlaybackStatus;
                 if (key == lastKey)
                 {
                     return;
                 }
 
+                var trackChanged = lastTrackKey != null && trackKey != lastTrackKey && !string.IsNullOrEmpty(props?.Title);
+                lastTrackKey = trackKey;
                 lastKey = key;
+                if (trackChanged)
+                {
+                    try { TrackChanged?.Invoke(); } catch (Exception ex) { logger?.Warn(ex, "[AnikiHelper][Spotify] Track change handler failed."); }
+                }
+
                 Raise();
             }
             catch (Exception ex)
