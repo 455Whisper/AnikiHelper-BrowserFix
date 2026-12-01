@@ -38,6 +38,7 @@ namespace AnikiHelper.Services.UI
         private Uri loginVideo;
         private MediaElement loginMedia;
         private int loginScans;
+        private bool hubEverShown;
         private bool disposed;
 
         public HubVideoBackgroundService(IPlayniteAPI api, AnikiHelperSettings settings, ILogger logger, Func<string> themePathProvider)
@@ -142,9 +143,20 @@ namespace AnikiHelper.Services.UI
                     }
                 }
 
-                // While the login screen's video shows, the shared timeline follows it, so the
-                // hub (already playing behind it) continues from exactly that moment.
-                SyncClockToLoginScreen();
+                // Until the hub first appears, the shared timeline follows the login screen's
+                // video, so the hub (already playing behind it) continues from exactly that
+                // moment. After that our clock is in charge: the theme restarts its login video
+                // from 0 whenever Playnite gets focus back (e.g. after closing the browser), and
+                // following it then threw the hub and browser out of step.
+                if (!hubEverShown && HubShown())
+                {
+                    hubEverShown = true;
+                }
+
+                if (!hubEverShown)
+                {
+                    SyncClockToLoginScreen();
+                }
 
                 if (hubOverlay == null || !IsAttached(hubOverlay, main))
                 {
@@ -210,7 +222,9 @@ namespace AnikiHelper.Services.UI
         {
             try
             {
-                if (loginMedia == null || !loginMedia.IsVisible || !loginMedia.NaturalDuration.HasTimeSpan)
+                var main = Application.Current?.MainWindow;
+                if (loginMedia == null || !loginMedia.IsVisible || !loginMedia.NaturalDuration.HasTimeSpan ||
+                    main == null || !main.IsActive)
                 {
                     return;
                 }

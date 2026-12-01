@@ -1547,7 +1547,76 @@ namespace AnikiHelper.Services.Spotify
 
         // ======================= search =======================
 
+        /// <summary>
+        /// Search uses Playnite's own fullscreen keyboard (the one the library search uses, styled
+        /// by the theme). The panel steps aside while it's up and hands the controller back to
+        /// Playnite, then comes back with the results.
+        /// </summary>
         private void OpenSearchKeyboard()
+        {
+            if (keyboardSessionOpen || window == null || !IsOpen)
+            {
+                return;
+            }
+
+            keyboardSessionOpen = true;
+            // Let the press that opened it finish first, so it can't type into the keyboard.
+            window.Dispatcher.BeginInvoke(new Action(RunPlayniteSearchKeyboard), DispatcherPriority.Background);
+        }
+
+        private void RunPlayniteSearchKeyboard()
+        {
+            var wasVisible = window != null && window.IsVisible;
+            string query = null;
+            var submitted = false;
+            var failed = false;
+            try
+            {
+                ReleaseExclusiveController();
+                if (wasVisible)
+                {
+                    window.Hide();
+                }
+
+                try { Application.Current?.MainWindow?.Activate(); } catch { }
+                var result = global::Playnite.SDK.API.Instance.Dialogs.SelectString(
+                    "Search Spotify", "Spotify", lastSearch ?? string.Empty);
+                submitted = result != null && result.Result;
+                query = result?.SelectedString;
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                logger?.Warn(ex, "[AnikiHelper][Spotify] Playnite keyboard failed; using the Aniki keyboard.");
+            }
+            finally
+            {
+                keyboardSessionOpen = false;
+                if (IsOpen && window != null && !closing)
+                {
+                    if (wasVisible && !window.IsVisible)
+                    {
+                        window.Show();
+                    }
+
+                    AcquireExclusiveController();
+                    RefocusPanel(searchButton);
+                }
+            }
+
+            if (failed)
+            {
+                OpenAnikiSearchKeyboard();
+                return;
+            }
+
+            if (submitted && !string.IsNullOrWhiteSpace(query) && IsOpen)
+            {
+                var t = SearchAsync(query.Trim());
+            }
+        }
+
+        private void OpenAnikiSearchKeyboard()
         {
             if (OpenKeyboard == null)
             {
@@ -3604,7 +3673,7 @@ namespace AnikiHelper.Services.Spotify
         {
             RunOnUi(() =>
             {
-                if (!IsOpen || window == null)
+                if (!IsOpen || window == null || keyboardSessionOpen)
                 {
                     return;
                 }

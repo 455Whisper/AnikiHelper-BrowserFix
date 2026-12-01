@@ -1261,6 +1261,9 @@ namespace AnikiHelper.Services.WebBrowser
             try { backgroundVideo = BackgroundVideoProvider?.Invoke(); } catch { }
             if (backgroundVideo != null)
             {
+                // The hub shows the video over its adaptive background (the colour picked from
+                // the last selected game's art); use the same layer here so both look the same.
+                mainArea.SetResourceReference(Panel.BackgroundProperty, "SecondaryViewBackground");
                 homeVideo = new global::AnikiHelper.Services.UI.LoopingVideoBackground(logger, 0.75)
                 {
                     ShouldPlay = () => IsOpen && !closing && viewMode == AnikiWebBrowserViewMode.Home &&
@@ -1271,8 +1274,25 @@ namespace AnikiHelper.Services.WebBrowser
                 mainArea.Children.Add(homeVideo);
                 homeView.Background = Brushes.Transparent;
                 var homeVideoRef = homeVideo;
-                homeView.IsVisibleChanged += (s, e) => homeVideoRef.UpdatePlayState();
-                host.Activated += (s, e) => homeVideoRef.UpdatePlayState();
+                Action refreshVideo = () =>
+                {
+                    // Same file as the hub, even if the login video was found after this opened.
+                    try
+                    {
+                        var current = BackgroundVideoProvider?.Invoke();
+                        if (current != null)
+                        {
+                            homeVideoRef.Source = current;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    homeVideoRef.UpdatePlayState();
+                };
+                homeView.IsVisibleChanged += (s, e) => refreshVideo();
+                host.Activated += (s, e) => refreshVideo();
             }
 
             mainArea.Children.Add(homeView);

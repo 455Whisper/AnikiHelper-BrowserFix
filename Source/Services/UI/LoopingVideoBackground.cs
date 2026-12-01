@@ -41,6 +41,12 @@ namespace AnikiHelper.Services.UI
             epochUtc = DateTime.UtcNow - TimeSpan.FromSeconds(Math.Max(0, positionSeconds));
         }
 
+        /// <summary>Length of one loop (0 before any video has loaded).</summary>
+        public static double Period
+        {
+            get { return periodSeconds; }
+        }
+
         /// <summary>Where the video should be now, or null before any video has loaded.</summary>
         public static double? Position
         {
@@ -264,6 +270,12 @@ namespace AnikiHelper.Services.UI
             }
 
             var diff = Math.Abs(showing.Position.TotalSeconds - target.Value);
+            var period = BackgroundVideoClock.Period;
+            if (period > 0)
+            {
+                diff = Math.Min(diff, Math.Abs(period - diff)); // e.g. 0.1 s vs 11.9 s is in step
+            }
+
             if (force || diff > 0.25)
             {
                 showing.Position = TimeSpan.FromSeconds(target.Value);
