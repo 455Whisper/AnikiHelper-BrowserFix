@@ -2710,6 +2710,11 @@ namespace AnikiHelper
             }
         }
 
+        private void CheckForUpdates_Click(object sender, RoutedEventArgs e)
+        {
+            global::AnikiHelper.AnikiHelper.Instance?.CheckForUpdatesNow();
+        }
+
         private void BrowseHubAppSlot1Background_Click(object sender, RoutedEventArgs e)
         {
             BrowseHubAppBackground(1);

@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +29,10 @@ jobs:
           & $fxc.FullName /nologo /T ps_2_0 /E main /O3 /Fo Source/Assets/Shaders/SilkColor.ps Source/Shaders/SilkColor.fx
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Stamp build number
+        shell: pwsh
+        run: Set-Content -Path Source/Assets/build.txt -Value "build=$env:GITHUB_RUN_NUMBER`nsha=$env:GITHUB_SHA"
+
       - name: Build (Release)
         run: msbuild Source/AnikiHelper.csproj /p:Configuration=Release /p:Platform=AnyCPU /m
 
@@ -34,3 +40,21 @@ jobs:
         with:
           name: AnikiHelper-Release
           path: Source/bin/Release/
+
+      - name: Publish release (installable .pext) for the in-plugin updater
+        if: github.event_name == 'push' && github.ref == 'refs/heads/v1.6.6-browserfix'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $n = $env:GITHUB_RUN_NUMBER
+          Compress-Archive -Path Source/bin/Release/* -DestinationPath "AnikiHelper_build-$n.zip" -Force
+          Move-Item "AnikiHelper_build-$n.zip" "AnikiHelper_build-$n.pext" -Force
+          $sha = (Get-FileHash "AnikiHelper_build-$n.pext" -Algorithm SHA256).Hash
+          $msg = git log -1 --pretty=%s
+          Set-Content -Path notes.md -Value "$msg`n`nSHA256: $sha"
+          gh release create "build-$n" "AnikiHelper_build-$n.pext" --title "Build $n" --notes-file notes.md --target $env:GITHUB_SHA --latest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # keep the 5 newest builds
+          $tags = gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Where-Object { $_.tagName -like 'build-*' } | Sort-Object createdAt -Descending
+          $tags | Select-Object -Skip 5 | ForEach-Object { gh release delete $_.tagName --yes --cleanup-tag }

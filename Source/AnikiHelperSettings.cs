@@ -3574,6 +3574,17 @@ namespace AnikiHelper
         private bool hubLoginVideoBackground = true;
         private bool silkBackgroundVideo = true;
         private string silkColorMode = "Black";
+        private bool autoCheckUpdates = true;
+
+        /// <summary>Check this fork's GitHub releases for new builds (on start and every 6 hours).</summary>
+        public bool AutoCheckUpdates
+        {
+            get => autoCheckUpdates;
+            set => SetValue(ref autoCheckUpdates, value);
+        }
+
+        /// <summary>The newest build we already asked about (asked once per build).</summary>
+        public int LastPromptedUpdateBuild { get; set; }
 
         /// <summary>Silk background colour: Adaptive (from the game art), Monthly, or a theme name.</summary>
         public string SilkColorMode
@@ -7658,6 +7669,8 @@ namespace AnikiHelper
                 // Earlier builds defaulted the colour to Adaptive (and didn't load it): start from Black.
                 SilkColorMode = saved.SilkColorModeVersion >= 1 ? saved.SilkColorMode : "Black";
                 SilkColorModeVersion = 1;
+                AutoCheckUpdates = saved.AutoCheckUpdates;
+                LastPromptedUpdateBuild = saved.LastPromptedUpdateBuild;
                 HubAppsEnabled = saved.HubAppsEnabled;
                 HubAppSlot1ToolName = saved.HubAppSlot1ToolName ?? string.Empty;
                 HubAppSlot2ToolName = saved.HubAppSlot2ToolName ?? string.Empty;

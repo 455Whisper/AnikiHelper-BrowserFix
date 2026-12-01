@@ -1086,6 +1086,15 @@
                                                        TextWrapping="Wrap"
                                                        Margin="24,0,0,8"/>
 
+                                            <CheckBox Content="Check GitHub for Aniki Helper updates (on start and every 6 hours)"
+                                                      IsChecked="{Binding Settings.AutoCheckUpdates, UpdateSourceTrigger=PropertyChanged}"
+                                                      Margin="0,10,0,4"/>
+                                            <StackPanel Orientation="Horizontal" Margin="24,0,0,8">
+                                                <Button Content="Check for updates now" Click="CheckForUpdates_Click" Padding="12,4"/>
+                                                <TextBlock Text="New builds install with one click; Playnite closes, updates and starts again."
+                                                           Style="{StaticResource SmallNoteText}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                            </StackPanel>
+
                                             <CheckBox Content="Silk background (login screen, intro, hub &amp; browser)"
                                                       IsChecked="{Binding Settings.SilkBackgroundVideo, UpdateSourceTrigger=PropertyChanged}"
                                                       Margin="0,10,0,4"/>

@@ -173,6 +173,7 @@
     <Compile Include="Services\UI\SilkBackground.cs" />
     <Compile Include="Services\UI\SilkColor.cs" />
     <Compile Include="Services\UI\SilkPlayer.cs" />
+    <Compile Include="Services\Updates\AnikiUpdateService.cs" />
     <Compile Include="Services\UI\ImageMemoryCache.cs" />
     <Compile Include="Services\Video\FullscreenShutdownVideoHook.cs" />
     <Compile Include="Services\MediaGallery\AnikiMediaGameItem.cs" />
@@ -259,6 +260,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Assets\Backgrounds\Startup_Silk.mp4">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Assets\build.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Assets\Shaders\SilkColor.ps">

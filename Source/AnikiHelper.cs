@@ -295,6 +295,7 @@ namespace AnikiHelper
         private readonly AnikiThemeSettingsService anikiThemeSettingsService;
         private readonly FilterBackgroundService filterBackgroundService;
         private readonly HubVideoBackgroundService hubVideoBackgroundService;
+        private global::AnikiHelper.Services.Updates.AnikiUpdateService updateService;
         private readonly AnikiScreenSaverService screenSaverService;
         private readonly NavigationFixService horizontalFocusFixService;
         private readonly KonamiCodeService konamiCodeService;
@@ -437,6 +438,14 @@ namespace AnikiHelper
         }
 
         public static AnikiHelper Instance { get; private set; }
+
+        /// <summary>Settings button: check GitHub for a newer build now.</summary>
+        public void CheckForUpdatesNow()
+        {
+            updateService = updateService ?? new global::AnikiHelper.Services.Updates.AnikiUpdateService(
+                PlayniteApi, Settings, logger, () => SavePluginSettings(Settings));
+            var t = updateService.CheckAsync(true);
+        }
 
         private SidebarItem desktopSettingsSidebarItem;
 
@@ -21338,6 +21347,16 @@ namespace AnikiHelper
                         ApplySteamBannerResetMigration();
                         filterBackgroundService?.Start();
                         hubVideoBackgroundService?.Start();
+                        try
+                        {
+                            updateService = updateService ?? new global::AnikiHelper.Services.Updates.AnikiUpdateService(
+                                PlayniteApi, Settings, logger, () => SavePluginSettings(Settings));
+                            updateService.Start();
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.Warn(ex, "[AnikiHelper][Update] Could not start the update checker.");
+                        }
                         screenSaverService?.Start();
                         DebugLog($"[AnikiHelper][OnApplicationStarted] anikiThemeSettingsService.LoadAndApply + migrations + filter backgrounds + ScreenSaver took {sw.ElapsedMilliseconds}ms");
                     }
@@ -23498,6 +23517,7 @@ namespace AnikiHelper
             try { anikiThemeSettingsService?.StopFocusedCoverOverlay(); } catch { }
             try { filterBackgroundService?.Stop(); } catch { }
             try { hubVideoBackgroundService?.Dispose(); } catch { }
+            try { updateService?.Dispose(); } catch { }
             try { screenSaverService?.Dispose(); } catch { }
             try { videoLibraryManagerWindow?.Close(); } catch { }
             videoLibraryManagerWindow = null;
