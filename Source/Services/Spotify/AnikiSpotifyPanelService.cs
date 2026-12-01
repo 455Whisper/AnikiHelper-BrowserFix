@@ -154,6 +154,39 @@ namespace AnikiHelper.Services.Spotify
         private TextBlock playlistsChevron;
         private ItemsControl recentList;
         private ItemsControl playlistList;
+        private Button recentMoreButton;
+        private readonly List<SpotifyListItem> recentAll = new List<SpotifyListItem>();
+
+        /// <summary>Recently played shows 5 at a time; "•••" adds 5 more.</summary>
+        private void ShowMoreRecent(int count, bool focusNew)
+        {
+            var first = recentItems.Count;
+            foreach (var item in recentAll.Skip(first).Take(count).ToList())
+            {
+                recentItems.Add(item);
+            }
+
+            recentMoreButton.Visibility = recentItems.Count > 0 && recentItems.Count < recentAll.Count
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (focusNew && recentItems.Count > first)
+            {
+                window?.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    var container = recentList.ItemContainerGenerator.ContainerFromIndex(first) as DependencyObject;
+                    var button = container != null ? FindChild<ButtonBase>(container) : null;
+                    if (button != null)
+                    {
+                        button.Focus();
+                        Keyboard.Focus(button);
+                        button.BringIntoView();
+                    }
+                }), DispatcherPriority.Loaded);
+            }
+            else if (focusNew)
+            {
+                FocusLater(recentHeader);
+            }
+        }
         private FrameworkElement libraryView;
         private FrameworkElement playlistView;
         private Image playlistCover;
@@ -1812,8 +1845,10 @@ namespace AnikiHelper.Services.Spotify
             playButton.Click += async (s, e) => await TogglePlayAsync();
             nextButton.Click += async (s, e) => await NextAsync();
             repeatButton.Click += async (s, e) => await CycleRepeatAsync();
-            recentHeader.Click += (s, e) => ToggleSection(recentList, recentChevron);
-            playlistsHeader.Click += (s, e) => ToggleSection(playlistList, playlistsChevron);
+            recentHeader.Click += (s, e) => ToggleSection((FrameworkElement)root.FindName("RecentSection"), recentChevron);
+            recentMoreButton = (Button)root.FindName("RecentMoreBtn");
+            recentMoreButton.Click += (s, e) => ShowMoreRecent(5, true);
+            playlistsHeader.Click += (s, e) => ToggleSection((FrameworkElement)root.FindName("PlaylistScroll"), playlistsChevron);
             setupPrimary.Click += (s, e) => OnSetupPrimary();
             setupSecondary.Click += (s, e) => OnSetupSecondary();
             progressTrack.SizeChanged += (s, e) => UpdateProgressBar();
@@ -2387,7 +2422,7 @@ namespace AnikiHelper.Services.Spotify
             return ((section?["items"] as JArray) ?? new JArray()).OfType<JObject>();
         }
 
-        private void ToggleSection(ItemsControl list, TextBlock chevron)
+        private void ToggleSection(FrameworkElement list, TextBlock chevron)
         {
             var show = list.Visibility != Visibility.Visible;
             list.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
@@ -3432,6 +3467,7 @@ namespace AnikiHelper.Services.Spotify
             listStatus.Text = "Loading...";
             listStatus.Visibility = Visibility.Visible;
             recentItems.Clear();
+            recentAll.Clear();
             playlistItems.Clear();
 
             try
@@ -3458,7 +3494,7 @@ namespace AnikiHelper.Services.Spotify
                                    (contextType == "playlist" || contextType == "album");
                     var trackName = (string)track["name"];
                     playable = playable || (!string.IsNullOrEmpty(contextUri) && contextType == "collection");
-                    recentItems.Add(new SpotifyListItem
+                    recentAll.Add(new SpotifyListItem
                     {
                         AlbumUri = (string)track["album"]?["uri"],
                         ArtistUri = (string)artists?.FirstOrDefault()?["uri"],
@@ -3481,11 +3517,13 @@ namespace AnikiHelper.Services.Spotify
                         })
                     });
 
-                    if (recentItems.Count >= 20)
+                    if (recentAll.Count >= 30)
                     {
                         break;
                     }
                 }
+
+                ShowMoreRecent(5, false);
 
                 if (!string.IsNullOrEmpty(userId))
                 {
@@ -4372,14 +4410,30 @@ namespace AnikiHelper.Services.Spotify
             playlistAuthor.Text = "Artist";
             playlistAuthor.Visibility = Visibility.Visible;
             playlistSubtitle.Text = "Loading...";
+            // The sections are built hidden and shown together (fading in), so the page doesn't
+            // jump around as each part arrives.
+            artistView.BeginAnimation(UIElement.OpacityProperty, null);
+            artistView.Opacity = 0;
             try
             {
-                var details = await api.SendAsync(HttpMethod.Get, "/artists/" + artistId);
+                // Details, releases and top songs are fetched at the same time.
+                var detailsTask = api.SendAsync(HttpMethod.Get, "/artists/" + artistId);
+                if (string.IsNullOrEmpty(name))
+                {
+                    await detailsTask; // the name is needed for the search fallbacks
+                }
+
+                var detailsNow = detailsTask.IsCompleted ? detailsTask.Result : null;
+                var knownName = name ?? (detailsNow != null && detailsNow.Ok ? (string)detailsNow.Body?["name"] : null);
+                var releasesTask = LoadArtistReleasesAsync(knownName, stale);
+                var topTask = LoadArtistTopAsync(knownName, stale);
+                await Task.WhenAll(detailsTask, releasesTask, topTask);
                 if (stale())
                 {
                     return;
                 }
 
+                var details = detailsTask.Result;
                 if (details.Ok)
                 {
                     name = (string)details.Body?["name"] ?? name;
@@ -4388,14 +4442,10 @@ namespace AnikiHelper.Services.Spotify
                     SetHeaderCover(PickImage(details.Body?["images"] as JArray, 600) ?? artist.ImageUrl);
                 }
 
-                playlistTitle.Text = name ?? "Artist";
+                playlistTitle.Text = name ?? knownName ?? "Artist";
 
                 // Releases (albums + singles), newest first.
-                artistReleases = await LoadArtistReleasesAsync(name, stale);
-                if (stale())
-                {
-                    return;
-                }
+                artistReleases = releasesTask.Result;
 
                 foreach (var album in artistReleases)
                 {
@@ -4422,15 +4472,10 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                FocusFirstArtistItem();
-
-                // Top 10.
-                var top = await LoadArtistTopAsync(name, stale);
-                if (stale())
-                {
-                    return;
-                }
-
+                // Top 10 when Spotify gives that many, otherwise Top 5.
+                var top = topTask.Result;
+                top = top.Take(top.Count >= 10 ? 10 : Math.Min(5, top.Count)).ToList();
+                ((TextBlock)artistTopHeader).Text = top.Count >= 5 ? "Top " + top.Count : "Top songs";
                 var topUris = top.Select(t => (string)t["uri"]).ToList();
                 for (var i = 0; i < top.Count; i++)
                 {
@@ -4439,10 +4484,8 @@ namespace AnikiHelper.Services.Spotify
                 }
 
                 UpdateArtistSections();
-                if (artistLatest.Count == 0 && artistAlbums.Count == 0)
-                {
-                    FocusFirstArtistItem();
-                }
+                artistView.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
+                FocusFirstArtistItem();
 
                 playlistSubtitle.Text = (artistAlbums.Count > 0 ? artistAlbums.Count + (artistAlbums.Count == 1 ? " release" : " releases") + "  •  " : string.Empty) +
                                         "B to go back";
@@ -4455,6 +4498,8 @@ namespace AnikiHelper.Services.Spotify
             catch (Exception ex)
             {
                 logger?.Warn(ex, "[AnikiHelper][Spotify] Failed to load the artist page.");
+                artistView.BeginAnimation(UIElement.OpacityProperty, null);
+                artistView.Opacity = 1;
                 if (!stale())
                 {
                     playlistStatus.Text = "Couldn't load this artist.";
@@ -4488,7 +4533,8 @@ namespace AnikiHelper.Services.Spotify
             if (found.Count == 0 && !string.IsNullOrEmpty(name) && !stale())
             {
                 logger?.Info("[AnikiHelper][Spotify] Artist albums unavailable; using search for '" + name + "'.");
-                for (var offset = 0; offset < 20; offset += 10)
+                var offset = 0;
+                for (var pageNo = 0; pageNo < 3; pageNo++)
                 {
                     var result = await api.SendAsync(HttpMethod.Get, "/search?type=album&limit=10&offset=" + offset +
                                                                      "&q=" + Uri.EscapeDataString("artist:\"" + name + "\""));
@@ -4499,10 +4545,12 @@ namespace AnikiHelper.Services.Spotify
 
                     var items = ((result.Body?["albums"]?["items"] as JArray) ?? new JArray()).OfType<JObject>().ToList();
                     found.AddRange(items.Where(HasArtist));
-                    if (items.Count < 10)
+                    if (items.Count == 0)
                     {
                         break;
                     }
+
+                    offset += items.Count;
                 }
             }
 
@@ -4525,8 +4573,10 @@ namespace AnikiHelper.Services.Spotify
             var tracks = top.Ok ? ((top.Body?["tracks"] as JArray) ?? new JArray()).OfType<JObject>().ToList() : new List<JObject>();
             if (tracks.Count == 0 && !string.IsNullOrEmpty(name))
             {
-                // Search ranks by popularity; keep only this artist's own songs.
-                for (var offset = 0; offset < 30 && tracks.Count < 10; offset += 10)
+                // Search ranks by popularity; keep only this artist's own songs. Spotify may
+                // return fewer than asked per page, so step by what actually came back.
+                var offset = 0;
+                for (var pageNo = 0; pageNo < 4 && tracks.Count < 10; pageNo++)
                 {
                     var result = await api.SendAsync(HttpMethod.Get, "/search?type=track&limit=10&offset=" + offset +
                                                                      "&q=" + Uri.EscapeDataString("artist:\"" + name + "\""));
@@ -4544,10 +4594,12 @@ namespace AnikiHelper.Services.Spotify
                         }
                     }
 
-                    if (items.Count < 10)
+                    if (items.Count == 0)
                     {
                         break;
                     }
+
+                    offset += items.Count;
                 }
             }
 
@@ -5351,6 +5403,16 @@ namespace AnikiHelper.Services.Spotify
             <Grid>
               <TextBlock Text='&#xE93C;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='40' Foreground='#59FFFFFF'
                          HorizontalAlignment='Center' VerticalAlignment='Center'/>
+              <Grid x:Name='LikedTile' Visibility='Collapsed'>
+                <Grid.Background>
+                  <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                    <GradientStop Color='#4B2FD1' Offset='0'/>
+                    <GradientStop Color='#8C8CF0' Offset='1'/>
+                  </LinearGradientBrush>
+                </Grid.Background>
+                <TextBlock Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='54' Foreground='#FFFFFF'
+                           HorizontalAlignment='Center' VerticalAlignment='Center'/>
+              </Grid>
               <Image sp:SpotifyCoverLoader.DecodeWidth='300' sp:SpotifyCoverLoader.Url='{Binding ImageUrl}'
                      Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
             </Grid>
@@ -5360,6 +5422,11 @@ namespace AnikiHelper.Services.Spotify
           <TextBlock Text='{Binding Subtitle}' FontSize='15' Foreground='#A7A7A7' TextTrimming='CharacterEllipsis' Margin='0,2,0,0'/>
         </StackPanel>
       </Button>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding='{Binding IsLiked}' Value='True'>
+          <Setter TargetName='LikedTile' Property='Visibility' Value='Visible'/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
   </Border.Resources>
 
@@ -5542,24 +5609,39 @@ namespace AnikiHelper.Services.Spotify
                           KeyboardNavigation.DirectionalNavigation='Continue'/>
             <TextBlock x:Name='SearchStatus' Margin='12,10,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
           </StackPanel>
-          <Button x:Name='RecentHeader' Style='{StaticResource RowBtn}'>
-            <Grid>
-              <TextBlock Text='Recently played' FontSize='28' FontWeight='Bold' Foreground='#FFFFFF'/>
-              <TextBlock x:Name='RecentChevron' HorizontalAlignment='Right' VerticalAlignment='Center'
-                         FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='24' Foreground='#FFFFFF'/>
-            </Grid>
-          </Button>
-          <ItemsControl x:Name='RecentList' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
-                        KeyboardNavigation.DirectionalNavigation='Continue'/>
-          <Button x:Name='PlaylistsHeader' Style='{StaticResource RowBtn}' Margin='0,18,0,0'>
+          <Button x:Name='PlaylistsHeader' Style='{StaticResource RowBtn}'>
             <Grid>
               <TextBlock Text='Your playlists' FontSize='28' FontWeight='Bold' Foreground='#FFFFFF'/>
               <TextBlock x:Name='PlaylistsChevron' HorizontalAlignment='Right' VerticalAlignment='Center'
                          FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='24' Foreground='#FFFFFF'/>
             </Grid>
           </Button>
-          <ItemsControl x:Name='PlaylistList' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
-                        KeyboardNavigation.DirectionalNavigation='Continue'/>
+          <ScrollViewer x:Name='PlaylistScroll' Focusable='False' HorizontalScrollBarVisibility='Hidden'
+                        VerticalScrollBarVisibility='Disabled' PanningMode='HorizontalOnly'>
+            <ItemsControl x:Name='PlaylistList' Focusable='False' ItemTemplate='{StaticResource TileTemplate}'
+                          KeyboardNavigation.DirectionalNavigation='Continue'>
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation='Horizontal'/>
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+          </ScrollViewer>
+          <Button x:Name='RecentHeader' Style='{StaticResource RowBtn}' Margin='0,18,0,0'>
+            <Grid>
+              <TextBlock Text='Recently played' FontSize='28' FontWeight='Bold' Foreground='#FFFFFF'/>
+              <TextBlock x:Name='RecentChevron' HorizontalAlignment='Right' VerticalAlignment='Center'
+                         FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='24' Foreground='#FFFFFF'/>
+            </Grid>
+          </Button>
+          <StackPanel x:Name='RecentSection'>
+            <ItemsControl x:Name='RecentList' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
+                          KeyboardNavigation.DirectionalNavigation='Continue'/>
+            <Button x:Name='RecentMoreBtn' Style='{StaticResource RowBtn}' HorizontalAlignment='Center' Width='110' Height='42'
+                    Margin='0,4,0,0' HorizontalContentAlignment='Center' Visibility='Collapsed'>
+              <TextBlock Text='•••' FontSize='24' Foreground='#D9FFFFFF' Margin='0,-6,0,0'/>
+            </Button>
+          </StackPanel>
           <TextBlock x:Name='ListStatus' Margin='12,16,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
         </StackPanel>
         </Grid>
