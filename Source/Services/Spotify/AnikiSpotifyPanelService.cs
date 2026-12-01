@@ -901,27 +901,32 @@ namespace AnikiHelper.Services.Spotify
                     // and/or a key). Ignore activation briefly so it can't pause or start a song.
                     lastActivateUtc = DateTime.UtcNow.AddMilliseconds(450);
                     window.BeginAnimation(Window.TopProperty, null);
-                    window.Top = targetTop - window.Height;
+                    window.Top = targetTop;
+                    // Invisible until the first frame is drawn, so a stale frame from last time
+                    // (or a half-painted panel) never flashes up.
+                    slide.BeginAnimation(TranslateTransform.YProperty, null);
+                    root.BeginAnimation(UIElement.OpacityProperty, null);
+                    slide.Y = -OpenSlideDistance;
+                    root.Opacity = 0;
                     StartMouseGate();
                     window.Show();
                     window.Activate();
                     AcquireExclusiveController();
                     OpenStateChanged?.Invoke(true);
 
-                    // Slide the window itself: moving a window doesn't redraw its contents,
-                    // so the motion stays smooth even though the panel is large.
-                    slide.BeginAnimation(TranslateTransform.YProperty, null);
-                    slide.Y = 0;
-                    root.BeginAnimation(UIElement.OpacityProperty, null);
-                    root.Opacity = 1;
-                    var anim = new DoubleAnimation(targetTop - window.Height, targetTop, TimeSpan.FromMilliseconds(380))
-                    {
-                        EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut }
-                    };
-                    Timeline.SetDesiredFrameRate(anim, 60);
-                    slideUntilUtc = DateTime.UtcNow.AddMilliseconds(400);
-                    SpotifyCoverLoader.Hold(420);
-                    window.BeginAnimation(Window.TopProperty, anim);
+                    // Slide + fade the panel inside a window that stays put. (Moving the window
+                    // itself only repainted the parts that changed, so the wave bar showed up
+                    // alone and the rest popped in at the end.)
+                    var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
+                    var slideIn = new DoubleAnimation(-OpenSlideDistance, 0, TimeSpan.FromMilliseconds(340)) { EasingFunction = ease };
+                    var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease };
+                    Timeline.SetDesiredFrameRate(slideIn, 60);
+                    Timeline.SetDesiredFrameRate(fadeIn, 60);
+                    slideUntilUtc = DateTime.UtcNow.AddMilliseconds(360);
+                    SpotifyCoverLoader.Hold(380);
+                    root.InvalidateVisual();
+                    slide.BeginAnimation(TranslateTransform.YProperty, slideIn);
+                    root.BeginAnimation(UIElement.OpacityProperty, fadeIn);
 
                     if (audioOnly)
                     {
@@ -978,18 +983,20 @@ namespace AnikiHelper.Services.Spotify
                 audioOnlyClosed = null;
                 overOverlayClosed = null;
 
-                var anim = new DoubleAnimation(window.Top, targetTop - window.Height, TimeSpan.FromMilliseconds(260))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
-                };
+                var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
+                var anim = new DoubleAnimation(root.Opacity, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeIn };
+                var slideOut = new DoubleAnimation(slide.Y, -OpenSlideDistance * 0.6, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeIn };
                 Timeline.SetDesiredFrameRate(anim, 60);
-                SpotifyCoverLoader.Hold(300);
+                Timeline.SetDesiredFrameRate(slideOut, 60);
+                SpotifyCoverLoader.Hold(240);
                 anim.Completed += (s, e) =>
                 {
                     if (closing)
                     {
                         window.Hide();
                         window.BeginAnimation(Window.TopProperty, null);
+                        slide.BeginAnimation(TranslateTransform.YProperty, null);
+                        slide.Y = 0;
                         closing = false;
                         if (wasAudioOnly)
                         {
@@ -1002,7 +1009,8 @@ namespace AnikiHelper.Services.Spotify
                         }
                     }
                 };
-                window.BeginAnimation(Window.TopProperty, anim);
+                slide.BeginAnimation(TranslateTransform.YProperty, slideOut);
+                root.BeginAnimation(UIElement.OpacityProperty, anim);
                 OpenStateChanged?.Invoke(false);
                 if (wasAudioOnly)
                 {
@@ -2478,6 +2486,7 @@ namespace AnikiHelper.Services.Spotify
         }
 
         private DateTime slideUntilUtc = DateTime.MinValue;
+        private const double OpenSlideDistance = 70;
 
         private void AfterSlide(Action action)
         {
@@ -2587,7 +2596,8 @@ namespace AnikiHelper.Services.Spotify
             ApplyPollInterval();
             pollTimer?.Start();
             progressTimer?.Start();
-            StartWave();
+            // The wave redraws every frame; let the panel finish sliding in first.
+            AfterSlide(StartWave);
         }
 
         private void StopTimers()
