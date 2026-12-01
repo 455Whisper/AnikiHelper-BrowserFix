@@ -4160,8 +4160,12 @@ namespace AnikiHelper.Services.Spotify
                     PanningMode='VerticalOnly'>
         <Grid>
         <StackPanel x:Name='PlaylistView' Margin='24,18,24,28' Visibility='Collapsed'>
-          <StackPanel Margin='12,6,12,22' HorizontalAlignment='Center'>
-            <Border Width='280' Height='280' CornerRadius='10' HorizontalAlignment='Center' ClipToBounds='True'>
+          <Grid Margin='12,6,12,22'>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width='Auto'/>
+              <ColumnDefinition Width='*'/>
+            </Grid.ColumnDefinitions>
+            <Border Width='200' Height='200' CornerRadius='10' ClipToBounds='True'>
               <Border.Background>
                 <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
                   <GradientStop Color='#4B2FD1' Offset='0'/>
@@ -4169,21 +4173,21 @@ namespace AnikiHelper.Services.Spotify
                 </LinearGradientBrush>
               </Border.Background>
               <Border.Effect>
-                <DropShadowEffect BlurRadius='28' ShadowDepth='6' Opacity='0.55'/>
+                <DropShadowEffect BlurRadius='24' ShadowDepth='5' Opacity='0.55'/>
               </Border.Effect>
               <Grid>
                 <TextBlock x:Name='PlaylistCoverGlyph' Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets'
-                           FontSize='96' Foreground='#FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                           FontSize='72' Foreground='#FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
                 <Image x:Name='PlaylistCover' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
               </Grid>
             </Border>
-            <TextBlock x:Name='PlaylistTitle' FontSize='32' FontWeight='Bold' Foreground='#FFFFFF' Margin='0,20,0,0'
-                       HorizontalAlignment='Center' TextAlignment='Center' TextWrapping='Wrap' MaxWidth='680'/>
-            <TextBlock x:Name='PlaylistAuthor' FontSize='21' Foreground='#E0E0E0' Margin='0,6,0,0'
-                       HorizontalAlignment='Center' TextAlignment='Center' TextTrimming='CharacterEllipsis' MaxWidth='680'/>
-            <TextBlock x:Name='PlaylistSubtitle' FontSize='17' Foreground='#A7A7A7' Margin='0,6,0,0'
-                       HorizontalAlignment='Center' TextAlignment='Center' TextTrimming='CharacterEllipsis' MaxWidth='680'/>
-          </StackPanel>
+            <StackPanel Grid.Column='1' Margin='28,0,0,0' VerticalAlignment='Center'>
+              <TextBlock x:Name='PlaylistTitle' FontSize='34' FontWeight='Bold' Foreground='#FFFFFF'
+                         TextWrapping='Wrap' TextTrimming='CharacterEllipsis' MaxHeight='92'/>
+              <TextBlock x:Name='PlaylistAuthor' FontSize='22' Foreground='#E0E0E0' Margin='0,8,0,0' TextTrimming='CharacterEllipsis'/>
+              <TextBlock x:Name='PlaylistSubtitle' FontSize='17' Foreground='#A7A7A7' Margin='0,8,0,0' TextTrimming='CharacterEllipsis'/>
+            </StackPanel>
+          </Grid>
           <ItemsControl x:Name='PlaylistTracks' Focusable='False' ItemTemplate='{StaticResource RowTemplate}'
                         KeyboardNavigation.DirectionalNavigation='Continue'/>
           <TextBlock x:Name='PlaylistStatus' Margin='12,16,0,0' FontSize='20' Foreground='#A7A7A7' Visibility='Collapsed'/>
