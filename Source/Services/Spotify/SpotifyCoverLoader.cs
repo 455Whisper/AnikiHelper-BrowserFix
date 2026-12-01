@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace AnikiHelper.Services.Spotify
 {
@@ -33,6 +34,65 @@ namespace AnikiHelper.Services.Spotify
         private static readonly LinkedList<string> Order = new LinkedList<string>();
         private static readonly Dictionary<string, Task<BitmapSource>> Pending = new Dictionary<string, Task<BitmapSource>>();
         private static HttpClient http;
+
+        // While the panel slides open/closed, covers that finish loading wait and are applied
+        // together afterwards: each one would otherwise force a full redraw of the
+        // (transparent) panel window mid-slide, which makes the motion stutter.
+        private static DateTime holdUntilUtc = DateTime.MinValue;
+        private static readonly List<Action> Held = new List<Action>();
+        private static DispatcherTimer flushTimer;
+
+        /// <summary>Delay applying loaded covers for <paramref name="milliseconds"/> (UI thread).</summary>
+        public static void Hold(int milliseconds)
+        {
+            var until = DateTime.UtcNow.AddMilliseconds(milliseconds);
+            if (until > holdUntilUtc)
+            {
+                holdUntilUtc = until;
+            }
+
+            EnsureFlushTimer();
+        }
+
+        private static void Apply(Action apply)
+        {
+            if (DateTime.UtcNow < holdUntilUtc)
+            {
+                Held.Add(apply);
+                EnsureFlushTimer();
+                return;
+            }
+
+            apply();
+        }
+
+        private static void EnsureFlushTimer()
+        {
+            if (flushTimer == null)
+            {
+                flushTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
+                flushTimer.Tick += (s, e) =>
+                {
+                    if (DateTime.UtcNow < holdUntilUtc)
+                    {
+                        return;
+                    }
+
+                    flushTimer.Stop();
+                    var pending = Held.ToArray();
+                    Held.Clear();
+                    foreach (var apply in pending)
+                    {
+                        try { apply(); } catch { }
+                    }
+                };
+            }
+
+            if (!flushTimer.IsEnabled)
+            {
+                flushTimer.Start();
+            }
+        }
 
         public static string GetUrl(DependencyObject o) => (string)o.GetValue(UrlProperty);
         public static void SetUrl(DependencyObject o, string value) => o.SetValue(UrlProperty, value);
@@ -64,7 +124,13 @@ namespace AnikiHelper.Services.Spotify
 
             if (cached != null)
             {
-                image.Source = cached;
+                Apply(() =>
+                {
+                    if (string.Equals(GetUrl(image), url, StringComparison.Ordinal))
+                    {
+                        image.Source = cached;
+                    }
+                });
                 return;
             }
 
@@ -72,9 +138,15 @@ namespace AnikiHelper.Services.Spotify
             {
                 var bitmap = await GetAsync(url, width, key);
                 // The row may have been reused for another song while this downloaded.
-                if (bitmap != null && string.Equals(GetUrl(image), url, StringComparison.Ordinal))
+                if (bitmap != null)
                 {
-                    image.Source = bitmap;
+                    Apply(() =>
+                    {
+                        if (string.Equals(GetUrl(image), url, StringComparison.Ordinal))
+                        {
+                            image.Source = bitmap;
+                        }
+                    });
                 }
             }
             catch

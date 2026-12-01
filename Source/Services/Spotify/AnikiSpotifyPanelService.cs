@@ -760,6 +760,9 @@ namespace AnikiHelper.Services.Spotify
                     {
                         EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut }
                     };
+                    Timeline.SetDesiredFrameRate(anim, 60);
+                    slideUntilUtc = DateTime.UtcNow.AddMilliseconds(400);
+                    SpotifyCoverLoader.Hold(420);
                     window.BeginAnimation(Window.TopProperty, anim);
 
                     if (audioOnly)
@@ -811,6 +814,8 @@ namespace AnikiHelper.Services.Spotify
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
                 };
+                Timeline.SetDesiredFrameRate(anim, 60);
+                SpotifyCoverLoader.Hold(300);
                 anim.Completed += (s, e) =>
                 {
                     if (closing)
@@ -2221,11 +2226,39 @@ namespace AnikiHelper.Services.Spotify
             mainView.Visibility = Visibility.Visible;
             FocusLater(playButton);
             StartTimers();
-            var ignored = RefreshPlayerAsync();
-            if (!listsLoaded)
+            // Refreshing the song (cover + blurred background fade) and building the lists both
+            // redraw the whole panel; doing it mid-slide made the opening stutter.
+            AfterSlide(() =>
             {
-                var ignored2 = LoadListsAsync();
+                var ignored = RefreshPlayerAsync();
+                if (!listsLoaded)
+                {
+                    var ignored2 = LoadListsAsync();
+                }
+            });
+        }
+
+        private DateTime slideUntilUtc = DateTime.MinValue;
+
+        private void AfterSlide(Action action)
+        {
+            var wait = (slideUntilUtc - DateTime.UtcNow).TotalMilliseconds;
+            if (wait <= 0)
+            {
+                action();
+                return;
             }
+
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(wait + 20) };
+            timer.Tick += (s, e) =>
+            {
+                timer.Stop();
+                if (IsOpen)
+                {
+                    action();
+                }
+            };
+            timer.Start();
         }
 
         private void ShowSetup(string title, string text, string primary, string secondary)
@@ -2858,6 +2891,14 @@ namespace AnikiHelper.Services.Spotify
                 await api.SendAsync(HttpMethod.Put, "/me/player/shuffle?state=false");
             }
 
+            // What was playing before, to tell "Spotify hasn't switched yet" from "it started
+            // another song" (a recently played song that isn't in that playlist/album any more,
+            // a different version of it, Liked Songs ignoring the start point...).
+            var beforeTitle = mediaWatcher?.Title;
+            var beforeUri = currentlyPlayingTask != null && currentlyPlayingTask.Status == TaskStatus.RanToCompletion
+                ? (string)currentlyPlayingTask.Result?["item"]?["uri"]
+                : null;
+
             await PlayerCommandAsync(HttpMethod.Put, "/me/player/play", body);
 
             if (reshuffle)
@@ -2868,25 +2909,60 @@ namespace AnikiHelper.Services.Spotify
 
             try
             {
-                await Task.Delay(900);
-                var now = await api.SendAsync(HttpMethod.Get, "/me/player/currently-playing");
-                var item = now.Body?["item"] as JObject;
-                if (item == null)
+                // The Web API lags a second or two behind, so a single early check could read the
+                // previous song and get it wrong. Wait until something new has really started:
+                // Windows reports it instantly when this PC plays; otherwise ask a few times.
+                string started = null;
+                bool? correct = null;
+                foreach (var wait in new[] { 500, 700, 900, 1200, 1600 })
                 {
-                    return;
+                    await Task.Delay(wait);
+                    var local = mediaWatcher != null && mediaWatcher.IsPlaying ? mediaWatcher.Title : null;
+                    if (!string.IsNullOrWhiteSpace(local) && !IsPlaceholderTitle(local))
+                    {
+                        if (!string.IsNullOrEmpty(trackName) && TitlesMatch(local, trackName))
+                        {
+                            correct = true;
+                            break;
+                        }
+
+                        if (beforeTitle == null || !TitlesMatch(local, beforeTitle))
+                        {
+                            started = local;
+                            correct = false;
+                            break;
+                        }
+
+                        continue;
+                    }
+
+                    var now = await api.SendAsync(HttpMethod.Get, "/me/player/currently-playing");
+                    var item = now.Body?["item"] as JObject;
+                    var nowUri = (string)item?["uri"];
+                    var linkedUri = (string)item?["linked_from"]?["uri"];
+                    if (nowUri == trackUri || linkedUri == trackUri)
+                    {
+                        correct = true;
+                        break;
+                    }
+
+                    if (!string.IsNullOrEmpty(nowUri) && nowUri != beforeUri)
+                    {
+                        started = (string)item?["name"];
+                        correct = false;
+                        break;
+                    }
                 }
 
-                var nowUri = (string)item["uri"];
-                var linkedUri = (string)item["linked_from"]?["uri"];
-                var nowName = (string)item["name"];
-                if (nowUri == trackUri || linkedUri == trackUri ||
-                    (!string.IsNullOrEmpty(trackName) && string.Equals(nowName, trackName, StringComparison.OrdinalIgnoreCase)))
+                if (correct == false)
                 {
-                    return;
+                    logger?.Info("[AnikiHelper][Spotify] Spotify started '" + started + "' instead of '" + trackName + "' (" + contextUri + "); playing the chosen song directly.");
+                    await PlayUrisAsync(trackUri);
                 }
-
-                logger?.Info("[AnikiHelper][Spotify] Spotify started '" + nowName + "' instead of '" + trackName + "'; playing the chosen song directly.");
-                await PlayUrisAsync(trackUri);
+                else if (correct == null)
+                {
+                    logger?.Info("[AnikiHelper][Spotify] Couldn't confirm that '" + trackName + "' started.");
+                }
             }
             catch (Exception ex)
             {
