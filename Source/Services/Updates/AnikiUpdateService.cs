@@ -8,6 +8,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
@@ -202,20 +203,54 @@ namespace AnikiHelper.Services.Updates
         {
             string error = null;
             string script = null;
-            try
+            var cancelled = false;
+            api.Notifications.Remove(NotificationId);
+            var options = new GlobalProgressOptions($"Updating Aniki Helper to build {rel.Build}...", true)
             {
-                api.Notifications.Add(new NotificationMessage(NotificationId, $"Downloading Aniki Helper build {rel.Build}...", NotificationType.Info));
-                script = await Task.Run(() => Prepare(rel));
-            }
-            catch (Exception ex)
+                IsIndeterminate = false
+            };
+
+            // Playnite's own progress dialog (themed in fullscreen); the work runs on its background thread.
+            api.Dialogs.ActivateGlobalProgress(args =>
             {
-                error = ex.Message;
-                logger?.Warn(ex, "[AnikiHelper][Update] Install failed.");
+                args.ProgressMaxValue = 100;
+                args.CurrentProgressValue = 0;
+                try
+                {
+                    script = Prepare(rel, (pct, text) =>
+                    {
+                        args.CurrentProgressValue = Math.Max(0, Math.Min(100, pct));
+                        if (text != null)
+                        {
+                            args.Text = text;
+                        }
+                    }, args.CancelToken);
+
+                    args.CurrentProgressValue = 100;
+                    args.Text = $"Build {rel.Build} is ready. Restarting Playnite...";
+                    // Give the message a moment on screen before Playnite closes.
+                    Thread.Sleep(1500);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled = true;
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    logger?.Warn(ex, "[AnikiHelper][Update] Install failed.");
+                }
+            }, options);
+
+            await Task.Yield();
+            if (cancelled)
+            {
+                logger?.Info("[AnikiHelper][Update] Update cancelled by the user.");
+                return;
             }
 
             if (error != null || script == null)
             {
-                api.Notifications.Remove(NotificationId);
                 api.Dialogs.ShowMessage("The update couldn't be installed: " + (error ?? "unknown error") + "\nNothing was changed.", "Aniki Helper");
                 return;
             }
@@ -230,8 +265,9 @@ namespace AnikiHelper.Services.Updates
         }
 
         /// <summary>Download, verify and unpack the build; write the helper that swaps the files in.</summary>
-        private string Prepare(Release rel)
+        private string Prepare(Release rel, Action<double, string> report, CancellationToken ct)
         {
+            report(0, $"Downloading build {rel.Build}...");
             var work = Path.Combine(Path.GetTempPath(), "AnikiHelperUpdate", rel.Tag);
             if (Directory.Exists(work))
             {
@@ -247,9 +283,33 @@ namespace AnikiHelper.Services.Updates
                 using (var src = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
                 using (var dst = File.Create(pext))
                 {
-                    src.CopyTo(dst);
+                    // Download = 0-85 % of the bar, shown in MB.
+                    var total = response.Content.Headers.ContentLength ?? 0;
+                    var buffer = new byte[81920];
+                    long done = 0;
+                    var lastPct = -1;
+                    int n;
+                    while ((n = src.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        dst.Write(buffer, 0, n);
+                        done += n;
+                        var pct = total > 0 ? (int)(done * 100 / total) : 0;
+                        if (pct != lastPct)
+                        {
+                            lastPct = pct;
+                            var mb = done / 1048576.0;
+                            var text = total > 0
+                                ? $"Downloading build {rel.Build}...  {mb:0} / {total / 1048576.0:0} MB  ({pct}%)"
+                                : $"Downloading build {rel.Build}...  {mb:0} MB";
+                            report(total > 0 ? pct * 0.85 : 0, text);
+                        }
+                    }
                 }
             }
+
+            ct.ThrowIfCancellationRequested();
+            report(87, "Checking the download...");
 
             if (!string.IsNullOrEmpty(rel.Sha256))
             {
@@ -266,6 +326,8 @@ namespace AnikiHelper.Services.Updates
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
+            report(92, "Unpacking...");
             var unpacked = Path.Combine(work, "files");
             ZipFile.ExtractToDirectory(pext, unpacked);
             if (!File.Exists(Path.Combine(unpacked, "AnikiHelper.dll")) || !File.Exists(Path.Combine(unpacked, "extension.yaml")))
@@ -279,6 +341,7 @@ namespace AnikiHelper.Services.Updates
                 throw new InvalidOperationException("the package is a different extension");
             }
 
+            report(97, "Preparing to install...");
             var exe = Process.GetCurrentProcess().MainModule.FileName;
             var log = Path.Combine(work, "update.log");
             Func<string, string> q = s => "'" + s.Replace("'", "''") + "'";
