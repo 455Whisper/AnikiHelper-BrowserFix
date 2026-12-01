@@ -17,6 +17,16 @@ jobs:
       - name: Restore NuGet packages
         run: nuget restore Source/packages.config -PackagesDirectory Source/packages
 
+      - name: Compile shaders (fxc)
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { Write-Error "fxc.exe not found"; exit 1 }
+          New-Item -ItemType Directory -Force -Path Source/Assets/Shaders | Out-Null
+          & $fxc.FullName /nologo /T ps_2_0 /E main /O3 /Fo Source/Assets/Shaders/SilkColor.ps Source/Shaders/SilkColor.fx
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Build (Release)
         run: msbuild Source/AnikiHelper.csproj /p:Configuration=Release /p:Platform=AnyCPU /m
 

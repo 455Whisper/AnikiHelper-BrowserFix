@@ -144,6 +144,11 @@ namespace AnikiHelper.Services.UI
                 }
 
                 media.Source = VideoUri;
+                var colour = SilkColors.CreateEffect(log);
+                if (colour != null)
+                {
+                    media.Effect = colour;           // login screen in the same colour as the hub
+                }
                 log?.Info("[AnikiHelper][Silk] Login video " + Path.GetFileName(path) + " -> Silk.mp4");
             }
             catch (Exception ex)

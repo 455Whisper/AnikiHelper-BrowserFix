@@ -3573,6 +3573,14 @@ namespace AnikiHelper
         private bool hubVideoCenterPageEnabled = true;
         private bool hubLoginVideoBackground = true;
         private bool silkBackgroundVideo = true;
+        private string silkColorMode = "Adaptive";
+
+        /// <summary>Silk background colour: Adaptive (from the game art), Monthly, or a theme name.</summary>
+        public string SilkColorMode
+        {
+            get => silkColorMode;
+            set => SetValue(ref silkColorMode, string.IsNullOrWhiteSpace(value) ? "Adaptive" : value);
+        }
 
         /// <summary>Silk background (white satin ribbon) on the login screen, hub and browser, with a silver intro.</summary>
         public bool SilkBackgroundVideo

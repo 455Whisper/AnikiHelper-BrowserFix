@@ -1264,13 +1264,21 @@ namespace AnikiHelper.Services.WebBrowser
                 // The hub shows the video over its adaptive background (the colour picked from
                 // the last selected game's art); use the same layer here so both look the same.
                 mainArea.SetResourceReference(Panel.BackgroundProperty, "SecondaryViewBackground");
-                homeVideo = new global::AnikiHelper.Services.UI.LoopingVideoBackground(logger, 0.75)
+                var silkColour = global::AnikiHelper.Services.UI.SilkBackground.IsSilk(backgroundVideo.LocalPath)
+                    ? global::AnikiHelper.Services.UI.SilkColors.CreateEffect(logger)
+                    : null;
+                homeVideo = new global::AnikiHelper.Services.UI.LoopingVideoBackground(logger, silkColour != null ? 1.0 : 0.75)
                 {
                     ShouldPlay = () => IsOpen && !closing && viewMode == AnikiWebBrowserViewMode.Home &&
                                        homeView != null && homeView.IsVisible &&
                                        global::AnikiHelper.Services.UI.LoopingVideoBackground.PlayniteIsForeground()
                 };
                 homeVideo.Source = backgroundVideo;
+                if (silkColour != null)
+                {
+                    homeVideo.Background = Brushes.Black;
+                    homeVideo.Effect = silkColour;   // same colour as the hub
+                }
                 mainArea.Children.Add(homeVideo);
                 homeView.Background = Brushes.Transparent;
                 var homeVideoRef = homeVideo;

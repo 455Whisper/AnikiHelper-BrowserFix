@@ -1095,6 +1095,27 @@
                                                        TextWrapping="Wrap"
                                                        Margin="24,0,0,8"/>
 
+                                            <StackPanel Orientation="Horizontal" Margin="24,0,0,8">
+                                                <TextBlock Text="Silk colour" Style="{StaticResource SmallNoteText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <ComboBox MinWidth="260" SelectedValuePath="Tag"
+                                                          SelectedValue="{Binding Settings.SilkColorMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                                                <ComboBoxItem Content="Adaptive (colour of the selected game)" Tag="Adaptive"/>
+                                                <ComboBoxItem Content="Changes every month" Tag="Monthly"/>
+                                                <ComboBoxItem Content="Black" Tag="Black"/>
+                                                <ComboBoxItem Content="Blue" Tag="Blue"/>
+                                                <ComboBoxItem Content="Brown" Tag="Brown"/>
+                                                <ComboBoxItem Content="Green" Tag="Green"/>
+                                                <ComboBoxItem Content="Yellow" Tag="Yellow"/>
+                                                <ComboBoxItem Content="Orange" Tag="Orange"/>
+                                                <ComboBoxItem Content="Red" Tag="Red"/>
+                                                <ComboBoxItem Content="Teal" Tag="Teal"/>
+                                                <ComboBoxItem Content="Purple" Tag="Purple"/>
+                                                <ComboBoxItem Content="Grey" Tag="Grey"/>
+                                                <ComboBoxItem Content="Pink" Tag="Pink"/>
+                                                <ComboBoxItem Content="Sky blue" Tag="Sky"/>
+                                                </ComboBox>
+                                            </StackPanel>
+
                                             <CheckBox Content="{DynamicResource HubVideoCenterPage_Enable}"
                                                       IsChecked="{Binding Settings.HubVideoCenterPageEnabled, UpdateSourceTrigger=PropertyChanged}"
                                                       Margin="0,10,0,4"/>

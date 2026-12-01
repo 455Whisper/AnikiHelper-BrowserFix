@@ -193,7 +193,15 @@ namespace AnikiHelper.Services.UI
 
                 if (background == null)
                 {
-                    background = new LoopingVideoBackground(logger, VideoOpacity) { ShouldPlay = ShouldPlay };
+                    // Silk: coloured by the shader (theme / adaptive colour), fully opaque.
+                    var colour = SilkBackground.IsSilk(source.LocalPath) ? SilkColors.CreateEffect(logger) : null;
+                    background = new LoopingVideoBackground(logger, colour != null ? 1.0 : VideoOpacity) { ShouldPlay = ShouldPlay };
+                    if (colour != null)
+                    {
+                        background.Background = Brushes.Black;   // full-size input for the shader
+                        background.Effect = colour;
+                    }
+
                     Grid.SetRowSpan(background, 99);
                     Grid.SetColumnSpan(background, 99);
                     Panel.SetZIndex(background, -100);

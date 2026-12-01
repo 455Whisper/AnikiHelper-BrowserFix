@@ -8701,6 +8701,7 @@ namespace AnikiHelper
             // fullscreen window is built).
             global::AnikiHelper.Services.UI.SilkBackground.IsEnabled = () => Settings?.SilkBackgroundVideo == true;
             global::AnikiHelper.Services.UI.SilkBackground.RegisterLoginVideoSwap(logger);
+            global::AnikiHelper.Services.UI.SilkColors.Mode = () => Settings?.SilkColorMode;
 
             hubVideoBackgroundService = new HubVideoBackgroundService(
                 api,
