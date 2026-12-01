@@ -465,7 +465,7 @@ namespace AnikiHelper
             }
 
             var open = PlayniteApi.Dialogs.ShowMessage(
-                "Library list saved:\n" + path + "\n\nOpen it now?", "Aniki Helper",
+                "Library list saved:\n" + path + "\n\nThe .csv next to it is the same list as data (upload that one to Claude to get features added).\n\nOpen the list now?", "Aniki Helper",
                 MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (open == MessageBoxResult.Yes)
             {
@@ -477,6 +477,45 @@ namespace AnikiHelper
                 {
                     logger.Warn(ex, "[AnikiHelper][LibraryList] Could not open the file.");
                 }
+            }
+        }
+
+        /// <summary>Settings button: pick a CSV of features and add them to matching games.</summary>
+        public void ImportGameFeaturesNow()
+        {
+            var path = PlayniteApi.Dialogs.SelectFile("Feature list (*.csv)|*.csv|All files (*.*)|*.*");
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            try
+            {
+                var r = global::AnikiHelper.Services.Library.GameFeatureImporter.Import(PlayniteApi, path);
+                logger.Info($"[AnikiHelper][FeatureImport] {path}: rows={r.Rows}, games={r.GamesChanged}, added={r.FeaturesAdded}, had={r.AlreadyHad}, created={r.FeaturesCreated}, notFound={r.NotFound.Count}");
+                foreach (var missing in r.NotFound)
+                {
+                    logger.Info("[AnikiHelper][FeatureImport] No match: " + missing);
+                }
+
+                var text = $"Updated {r.GamesChanged} games ({r.FeaturesAdded} features added, {r.AlreadyHad} already set).";
+                if (r.FeaturesCreated > 0)
+                {
+                    text += $"\nNew features created: {r.FeaturesCreated}.";
+                }
+
+                if (r.NotFound.Count > 0)
+                {
+                    text += $"\n\n{r.NotFound.Count} rows didn't match a game:\n" + string.Join("\n", r.NotFound.Take(12)) +
+                            (r.NotFound.Count > 12 ? "\n… (full list in the Playnite log)" : string.Empty);
+                }
+
+                PlayniteApi.Dialogs.ShowMessage(text, "Aniki Helper");
+            }
+            catch (Exception ex)
+            {
+                logger.Warn(ex, "[AnikiHelper][FeatureImport] Import failed.");
+                PlayniteApi.Dialogs.ShowMessage("Couldn't import features: " + ex.Message + "\nNothing was changed.", "Aniki Helper");
             }
         }
 
@@ -28417,6 +28456,13 @@ namespace AnikiHelper
                 MenuSection = "@Aniki Helper",
                 Description = "Export library list (games, platforms, duplicates)",
                 Action = (_) => ExportLibraryListNow()
+            };
+
+            yield return new MainMenuItem
+            {
+                MenuSection = "@Aniki Helper",
+                Description = "Import game features from a list (.csv)...",
+                Action = (_) => ImportGameFeaturesNow()
             };
 
             yield return new MainMenuItem

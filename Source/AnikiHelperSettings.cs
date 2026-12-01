@@ -2068,6 +2068,9 @@ namespace AnikiHelper
         [DontSerialize]
         public RelayCommand ExportLibraryListCommand { get; }
 
+        [DontSerialize]
+        public RelayCommand ImportGameFeaturesCommand { get; }
+
         /// <summary>"Installed build N" for the settings.</summary>
         [JsonIgnore]
         public string InstalledBuildText
@@ -8392,6 +8395,10 @@ namespace AnikiHelper
 
             ExportLibraryListCommand = new RelayCommand(
                 () => plugin?.ExportLibraryListNow()
+            );
+
+            ImportGameFeaturesCommand = new RelayCommand(
+                () => plugin?.ImportGameFeaturesNow()
             );
 
             CloseWebBrowserCommand = new RelayCommand(

@@ -44,6 +44,13 @@
                              HorizontalAlignment="Left"
                              Margin="10,10,0,6"/>
 
+            <pctrls:ButtonEx Content="Import game features from a list (.csv)"
+                             Command="{Binding Settings.ImportGameFeaturesCommand}"
+                             Height="52"
+                             MinWidth="360"
+                             HorizontalAlignment="Left"
+                             Margin="10,0,0,6"/>
+
             <pctrls:CheckBoxEx Content="Check for updates automatically (on start and every 6 hours)"
                                IsChecked="{Binding Settings.AutoCheckUpdates}"
                                Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>

@@ -2710,6 +2710,11 @@ namespace AnikiHelper
             }
         }
 
+        private void ImportGameFeatures_Click(object sender, RoutedEventArgs e)
+        {
+            global::AnikiHelper.AnikiHelper.Instance?.ImportGameFeaturesNow();
+        }
+
         private void ExportLibraryList_Click(object sender, RoutedEventArgs e)
         {
             global::AnikiHelper.AnikiHelper.Instance?.ExportLibraryListNow();

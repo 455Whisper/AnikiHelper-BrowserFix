@@ -89,8 +89,32 @@ namespace AnikiHelper.Services.Library
                 folder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             }
 
-            var path = Path.Combine(folder, "Playnite Library " + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".txt");
+            var stamp = DateTime.Now.ToString("yyyy-MM-dd HHmm");
+            var path = Path.Combine(folder, "Playnite Library " + stamp + ".txt");
             File.WriteAllText(path, text.ToString(), new UTF8Encoding(true));
+
+            // Same list as data (with each game's id and current features) for a round trip:
+            // upload it to Claude, get back a CSV of features, apply it with "Import game features".
+            var featureNames = api.Database.Features.ToDictionary(f => f.Id, f => f.Name);
+            var csv = new StringBuilder();
+            csv.AppendLine("Id,Name,Platform,Source,Features,Hidden,Installed");
+            foreach (var game in sorted)
+            {
+                var has = game.FeatureIds == null ? string.Empty : string.Join(";", game.FeatureIds
+                    .Where(featureNames.ContainsKey).Select(fid => featureNames[fid]));
+                csv.AppendLine(string.Join(",", new[]
+                {
+                    game.Id.ToString(),
+                    GameFeatureImporter.Csv(nameOf(game)),
+                    GameFeatureImporter.Csv(platformsOf(game)),
+                    GameFeatureImporter.Csv(sourceOf(game)),
+                    GameFeatureImporter.Csv(has),
+                    game.Hidden ? "yes" : "no",
+                    game.IsInstalled ? "yes" : "no"
+                }));
+            }
+
+            File.WriteAllText(Path.ChangeExtension(path, ".csv"), csv.ToString(), new UTF8Encoding(true));
             return path;
         }
 
