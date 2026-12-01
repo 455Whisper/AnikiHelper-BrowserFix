@@ -36,6 +36,14 @@
             <TextBlock Text="{Binding Settings.InstalledBuildText, Mode=OneWay}"
                        Style="{DynamicResource TextAnikiHelperSettingsStyleMini}" />
 
+            <!-- LIBRARY LIST -->
+            <pctrls:ButtonEx Content="Export library list (games, platforms, duplicates)"
+                             Command="{Binding Settings.ExportLibraryListCommand}"
+                             Height="52"
+                             MinWidth="360"
+                             HorizontalAlignment="Left"
+                             Margin="10,10,0,6"/>
+
             <pctrls:CheckBoxEx Content="Check for updates automatically (on start and every 6 hours)"
                                IsChecked="{Binding Settings.AutoCheckUpdates}"
                                Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>

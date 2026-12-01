@@ -448,6 +448,38 @@ namespace AnikiHelper
             var t = updateService.CheckAsync(true);
         }
 
+        /// <summary>Settings button: text file with every game, its platform and any duplicates.</summary>
+        public void ExportLibraryListNow()
+        {
+            string path;
+            try
+            {
+                path = global::AnikiHelper.Services.Library.LibraryListExporter.Export(PlayniteApi);
+                logger.Info("[AnikiHelper][LibraryList] Saved " + path);
+            }
+            catch (Exception ex)
+            {
+                logger.Warn(ex, "[AnikiHelper][LibraryList] Export failed.");
+                PlayniteApi.Dialogs.ShowMessage("Couldn't write the library list: " + ex.Message, "Aniki Helper");
+                return;
+            }
+
+            var open = PlayniteApi.Dialogs.ShowMessage(
+                "Library list saved:\n" + path + "\n\nOpen it now?", "Aniki Helper",
+                MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (open == MessageBoxResult.Yes)
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    logger.Warn(ex, "[AnikiHelper][LibraryList] Could not open the file.");
+                }
+            }
+        }
+
         private SidebarItem desktopSettingsSidebarItem;
 
         private const int GlobalNewsRefreshIntervalHours = 3;
@@ -28379,6 +28411,13 @@ namespace AnikiHelper
             {
                 yield break;
             }
+
+            yield return new MainMenuItem
+            {
+                MenuSection = "@Aniki Helper",
+                Description = "Export library list (games, platforms, duplicates)",
+                Action = (_) => ExportLibraryListNow()
+            };
 
             yield return new MainMenuItem
             {

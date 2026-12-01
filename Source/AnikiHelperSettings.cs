@@ -2065,6 +2065,9 @@ namespace AnikiHelper
         /// <summary>Check GitHub for a newer Aniki Helper build now (fullscreen settings button).</summary>
         public RelayCommand CheckForUpdatesCommand { get; }
 
+        [DontSerialize]
+        public RelayCommand ExportLibraryListCommand { get; }
+
         /// <summary>"Installed build N" for the settings.</summary>
         [JsonIgnore]
         public string InstalledBuildText
@@ -8385,6 +8388,10 @@ namespace AnikiHelper
 
             CheckForUpdatesCommand = new RelayCommand(
                 () => plugin?.CheckForUpdatesNow()
+            );
+
+            ExportLibraryListCommand = new RelayCommand(
+                () => plugin?.ExportLibraryListNow()
             );
 
             CloseWebBrowserCommand = new RelayCommand(

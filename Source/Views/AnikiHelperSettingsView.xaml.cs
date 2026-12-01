@@ -2710,6 +2710,11 @@ namespace AnikiHelper
             }
         }
 
+        private void ExportLibraryList_Click(object sender, RoutedEventArgs e)
+        {
+            global::AnikiHelper.AnikiHelper.Instance?.ExportLibraryListNow();
+        }
+
         private void CheckForUpdates_Click(object sender, RoutedEventArgs e)
         {
             global::AnikiHelper.AnikiHelper.Instance?.CheckForUpdatesNow();
