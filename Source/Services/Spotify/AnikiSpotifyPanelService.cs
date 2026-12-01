@@ -139,8 +139,14 @@ namespace AnikiHelper.Services.Spotify
         private Button playButton;
         private Button nextButton;
         private Button repeatButton;
-        private Grid progressTrack;
-        private Rectangle progressFill;
+        private Canvas progressTrack;
+        private WaveProgressBar waveBar;
+        private TextBlock elapsedText;
+        private TextBlock durationText;
+        private bool waveRunning;
+        private TimeSpan lastWaveFrame;
+        private readonly Stopwatch waveClock = Stopwatch.StartNew();
+        private double lastWaveT = -1;
         private ScrollViewer listScroll;
         private Button recentHeader;
         private Button playlistsHeader;
@@ -1699,8 +1705,10 @@ namespace AnikiHelper.Services.Spotify
             playButton = (Button)root.FindName("PlayBtn");
             nextButton = (Button)root.FindName("NextBtn");
             repeatButton = (Button)root.FindName("RepeatBtn");
-            progressTrack = (Grid)root.FindName("ProgressTrack");
-            progressFill = (Rectangle)root.FindName("ProgressFill");
+            progressTrack = (Canvas)root.FindName("ProgressTrack");
+            waveBar = new WaveProgressBar(progressTrack);
+            elapsedText = (TextBlock)root.FindName("ElapsedText");
+            durationText = (TextBlock)root.FindName("DurationText");
             listScroll = (ScrollViewer)root.FindName("ListScroll");
             recentHeader = (Button)root.FindName("RecentHeader");
             playlistsHeader = (Button)root.FindName("PlaylistsHeader");
@@ -2514,12 +2522,14 @@ namespace AnikiHelper.Services.Spotify
             ApplyPollInterval();
             pollTimer?.Start();
             progressTimer?.Start();
+            StartWave();
         }
 
         private void StopTimers()
         {
             pollTimer?.Stop();
             progressTimer?.Stop();
+            StopWave();
         }
 
         /// <summary>
@@ -2758,6 +2768,7 @@ namespace AnikiHelper.Services.Spotify
             {
                 art.Source = null;
                 CrossfadeBackground(GetDefaultBackground());
+                ApplyAccentFrom(null, null);
                 return;
             }
 
@@ -2771,11 +2782,13 @@ namespace AnikiHelper.Services.Spotify
                 bitmap.EndInit();
                 art.Source = bitmap;
                 CrossfadeBackground(bitmap);
+                ApplyAccentFrom(bitmap, url);
             }
             catch
             {
                 art.Source = null;
                 CrossfadeBackground(GetDefaultBackground());
+                ApplyAccentFrom(null, null);
             }
         }
 
@@ -2925,7 +2938,7 @@ namespace AnikiHelper.Services.Spotify
 
         private void UpdateProgressBar()
         {
-            if (progressFill == null || progressTrack == null)
+            if (waveBar == null || progressTrack == null)
             {
                 return;
             }
@@ -2937,10 +2950,113 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var fraction = durationMs > 0 ? Math.Max(0, Math.Min(1, current / durationMs)) : 0;
-            var width = Math.Round(progressTrack.ActualWidth * fraction);
-            if (Math.Abs(progressFill.Width - width) >= 1 || double.IsNaN(progressFill.Width))
+            // The bar itself is drawn every frame (OnWaveFrame); this keeps the times current.
+            SetTimeText(elapsedText, durationMs > 0 ? Math.Min(current, durationMs) : 0);
+            SetTimeText(durationText, durationMs);
+        }
+
+        private static void SetTimeText(TextBlock text, double ms)
+        {
+            if (text == null)
             {
-                progressFill.Width = width;
+                return;
+            }
+
+            var t = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+            var value = (int)t.TotalMinutes + ":" + t.Seconds.ToString("00");
+            if (text.Text != value)
+            {
+                text.Text = value;
+            }
+        }
+
+        // ----- wave progress bar: drawn every display frame while the panel is open -----
+        // (The panel is composited by the GPU, so redrawing it each frame is cheap.)
+
+        private void StartWave()
+        {
+            if (waveRunning || waveBar == null)
+            {
+                return;
+            }
+
+            waveRunning = true;
+            lastWaveT = -1;
+            CompositionTarget.Rendering += OnWaveFrame;
+        }
+
+        private void StopWave()
+        {
+            if (!waveRunning)
+            {
+                return;
+            }
+
+            waveRunning = false;
+            CompositionTarget.Rendering -= OnWaveFrame;
+        }
+
+        private void OnWaveFrame(object sender, EventArgs e)
+        {
+            var args = e as RenderingEventArgs;
+            if (args != null)
+            {
+                if (args.RenderingTime == lastWaveFrame)
+                {
+                    return; // WPF sometimes calls twice per frame
+                }
+
+                lastWaveFrame = args.RenderingTime;
+            }
+
+            if (window == null || !window.IsVisible)
+            {
+                return;
+            }
+
+            var t = waveClock.Elapsed.TotalSeconds;
+            var dt = lastWaveT < 0 ? 1.0 / 60 : Math.Min(0.1, t - lastWaveT);
+            lastWaveT = t;
+            var current = progressMs + (isPlaying ? (DateTime.UtcNow - progressStampUtc).TotalMilliseconds : 0);
+            var fraction = durationMs > 0 ? Math.Max(0, Math.Min(1, current / durationMs)) : 0;
+            waveBar.Draw(t, fraction, isPlaying, dt);
+        }
+
+        private string accentForUrl;
+
+        /// <summary>Bar and wave colours from the current cover.</summary>
+        private void ApplyAccentFrom(BitmapImage bitmap, string url)
+        {
+            if (waveBar == null)
+            {
+                return;
+            }
+
+            if (bitmap == null)
+            {
+                accentForUrl = null;
+                waveBar.SetAccent(CoverColors.Fallback, IsOpen);
+                return;
+            }
+
+            Action apply = () =>
+            {
+                if (url != currentImageUrl || url == accentForUrl)
+                {
+                    return;
+                }
+
+                accentForUrl = url;
+                waveBar.SetAccent(CoverColors.Accent(bitmap), IsOpen);
+            };
+
+            if (bitmap.IsDownloading)
+            {
+                bitmap.DownloadCompleted += (s, e) => apply();
+            }
+            else
+            {
+                apply();
             }
         }
 
@@ -5047,7 +5163,7 @@ namespace AnikiHelper.Services.Spotify
         <Button x:Name='HeartBtn' Grid.Column='2' Style='{StaticResource IconBtn}' FontSize='34' VerticalAlignment='Center'/>
       </Grid>
 
-      <Grid Grid.Row='1' Margin='40,28,40,26'>
+      <Grid Grid.Row='1' Margin='40,28,40,4'>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width='*'/>
           <ColumnDefinition Width='*'/>
@@ -5065,8 +5181,18 @@ namespace AnikiHelper.Services.Spotify
                 Width='52' Height='76' FontSize='24' Foreground='#FFFFFF' Margin='0,0,-16,0'/>
       </Grid>
 
-      <Grid x:Name='ProgressTrack' Grid.Row='2' Height='4' Background='#3DFFFFFF'>
-        <Rectangle x:Name='ProgressFill' HorizontalAlignment='Left' Fill='#FFFFFF' Width='0'/>
+      <Grid Grid.Row='2'>
+        <Grid.RowDefinitions>
+          <RowDefinition Height='Auto'/>
+          <RowDefinition Height='Auto'/>
+          <RowDefinition Height='Auto'/>
+        </Grid.RowDefinitions>
+        <Canvas x:Name='ProgressTrack' Margin='40,0,40,0' Height='44'/>
+        <Grid Grid.Row='1' Margin='40,0,40,14'>
+          <TextBlock x:Name='ElapsedText' FontSize='16' Foreground='#B3FFFFFF' HorizontalAlignment='Left'/>
+          <TextBlock x:Name='DurationText' FontSize='16' Foreground='#B3FFFFFF' HorizontalAlignment='Right'/>
+        </Grid>
+        <Border Grid.Row='2' Height='1' Background='#26FFFFFF'/>
       </Grid>
 
       <ScrollViewer x:Name='ListScroll' Grid.Row='3' Focusable='False'
