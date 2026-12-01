@@ -297,6 +297,7 @@ namespace AnikiHelper
         private readonly HubVideoBackgroundService hubVideoBackgroundService;
         private global::AnikiHelper.Services.Updates.AnikiUpdateService updateService;
         private global::AnikiHelper.Services.UI.CursorAutoHide cursorAutoHide;
+        private global::AnikiHelper.Services.UI.KeyboardPredictionService keyboardPredictions;
         private readonly AnikiScreenSaverService screenSaverService;
         private readonly NavigationFixService horizontalFocusFixService;
         private readonly KonamiCodeService konamiCodeService;
@@ -21487,6 +21488,18 @@ namespace AnikiHelper
                         {
                             logger.Warn(ex, "[AnikiHelper][Cursor] Could not start cursor auto-hide.");
                         }
+
+                        try
+                        {
+                            // Word / title predictions row on Playnite's controller keyboard.
+                            keyboardPredictions = keyboardPredictions ?? new global::AnikiHelper.Services.UI.KeyboardPredictionService(
+                                PlayniteApi, GetPluginUserDataPath(), logger);
+                            keyboardPredictions.Start();
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.Warn(ex, "[AnikiHelper][Predict] Could not start keyboard predictions.");
+                        }
                         screenSaverService?.Start();
                         DebugLog($"[AnikiHelper][OnApplicationStarted] anikiThemeSettingsService.LoadAndApply + migrations + filter backgrounds + ScreenSaver took {sw.ElapsedMilliseconds}ms");
                     }
@@ -23649,6 +23662,7 @@ namespace AnikiHelper
             try { hubVideoBackgroundService?.Dispose(); } catch { }
             try { updateService?.Dispose(); } catch { }
             try { cursorAutoHide?.Dispose(); } catch { }
+            try { keyboardPredictions?.Dispose(); } catch { }
             try { screenSaverService?.Dispose(); } catch { }
             try { videoLibraryManagerWindow?.Close(); } catch { }
             videoLibraryManagerWindow = null;

@@ -178,6 +178,8 @@
     <Compile Include="Services\UI\SilkColor.cs" />
     <Compile Include="Services\UI\SilkPlayer.cs" />
     <Compile Include="Services\UI\CursorAutoHide.cs" />
+    <Compile Include="Services\UI\KeyboardPredictor.cs" />
+    <Compile Include="Services\UI\KeyboardPredictionService.cs" />
     <Compile Include="Services\Updates\AnikiUpdateService.cs" />
     <Compile Include="Services\UI\ImageMemoryCache.cs" />
     <Compile Include="Services\Video\FullscreenShutdownVideoHook.cs" />
@@ -443,4 +445,9 @@
       </Reference>
     </ItemGroup>
   </Target>
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Predictions\lexicon.tsv.gz">
+      <LogicalName>AnikiHelper.Predictions.lexicon.tsv.gz</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>
