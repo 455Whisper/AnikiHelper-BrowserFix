@@ -4,6 +4,12 @@ import numpy as np, cv2, sys
 
 W, H = 1920, 1080
 GAIN = 0.185
+CROSS_T = 1.2
+CROSS_K = 0.95
+import os as _os
+_lut = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'tone_lut.npy')
+TONE_LUT = np.load(_lut) if _os.path.exists(_lut) else None
+RIBBON_ONLY = False
 T = 40.0          # loop length (s): one full sway, like the reference
 FPS = 60
 TAU = 2 * np.pi
@@ -46,8 +52,8 @@ def ribbon(t):
     c = centerline(t)
     p = TAU * t / T
     # brighter, thicker at the left end; fades a little to the right
-    along = (1.45 - 0.75 * xn) * (0.75 + 0.25 * np.cos(TAU * xn * 0.7 - p))
-    widthscale = 1.5 - 0.8 * xn ** 0.7
+    along = (1.30 - 0.60 * xn) * (0.75 + 0.25 * np.cos(TAU * xn * 0.7 - p))
+    widthscale = 1.22 * (1.5 - 0.8 * xn ** 0.7)
     cols = np.arange(W)
     for si, (n, hw, bend, ts, tf, ph, bright) in enumerate(SHEETS):
         theta = (TAU * tf * xn + ts * p + ph
@@ -85,7 +91,10 @@ def ribbon(t):
     body = cv2.GaussianBlur(acc, (0, 0), 14.0)
     small = cv2.resize(acc, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
     halo = cv2.resize(cv2.GaussianBlur(small, (0, 0), 7.0), (W, H), interpolation=cv2.INTER_LINEAR) * 16
-    return 0.22 * fine + 0.13 * mid + 0.06 * body * (1.6 - xn)[None, :] + 0.008 * halo, c, LOWER[0]
+    v = 0.22 * fine + 0.13 * mid + 0.06 * body * (1.6 - xn)[None, :] + 0.008 * halo
+    # overlaps and folds light up like the reference (its p99/p99.9 highlights are ~88/119)
+    v = v + CROSS_K * np.maximum(v - CROSS_T, 0) + 3.0 * np.maximum(v - 2.2, 0) ** 2
+    return v, c, LOWER[0]
 
 
 # ---------------- particles ----------------
@@ -113,19 +122,21 @@ def make_twinklers(n, seed, xdist, fracdist):
     return p
 
 
-LEFT = make_twinklers(365, 21, lambda r, n: 310 * r.uniform(0, 1, n) ** 1.55 - 6,
+LEFT = make_twinklers(330, 21, lambda r, n: 310 * r.uniform(0, 1, n) ** 1.95 - 6,
                       lambda r, n: np.clip(r.normal(0.0, 0.55, n), -1.4, 1.4))
-MIDP = make_twinklers(152, 22, lambda r, n: r.uniform(300, 900, n),
-                      lambda r, n: np.where(r.uniform(0, 1, n) < 0.85, r.uniform(-1.05, 1.05, n), r.uniform(-1.7, 1.7, n)))
-RIGHTP = make_twinklers(100, 23, lambda r, n: r.uniform(900, W + 10, n),
-                        lambda r, n: np.where(r.uniform(0, 1, n) < 0.85, r.uniform(-1.05, 1.05, n), r.uniform(-1.7, 1.7, n)))
+MIDP = make_twinklers(136, 22, lambda r, n: r.uniform(300, 900, n),
+                      lambda r, n: np.where(r.uniform(0, 1, n) < 0.7, r.uniform(-1.6, 0.9, n), r.uniform(-2.4, 1.8, n)))
+RIGHTP = make_twinklers(104, 23, lambda r, n: r.uniform(900, W + 10, n),
+                        lambda r, n: np.where(r.uniform(0, 1, n) < 0.7, r.uniform(-1.6, 0.9, n), r.uniform(-2.4, 1.8, n)))
 # depth: some of the left-end dots are close to the camera (out of focus)
 _r = np.random.default_rng(29)
 LEFT['wedge'] = True
-LEFT['depth'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.3 + 0.25 * np.exp(-np.clip(LEFT['x'], 0, None) / 120), np.where(_r.uniform(0, 1, LEFT['n']) < 0.35, 2, 1), 0)
-LEFT['amp'] = LEFT['amp'] * 0.66 * (1 + 1.2 * np.exp(-np.clip(LEFT['x'], 0, None) / 170) + 0.6 * np.exp(-((LEFT['x'] - 230) / 90) ** 2))
-MIDP['amp'] = MIDP['amp'] * 1.1
-RIGHTP['amp'] = RIGHTP['amp'] * 1.38
+LEFT['frac_u'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.7, _r.uniform(-1.6, 0.9, LEFT['n']), _r.uniform(-2.4, 1.8, LEFT['n']))
+LEFT['depth'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.6 * np.exp(-np.clip(LEFT['x'], 0, None) / 75),   # out-of-focus only at the very edge
+ np.where(_r.uniform(0, 1, LEFT['n']) < 0.35, 2, 1), 0)
+LEFT['amp'] = LEFT['amp'] * 0.6 * (1 + 1.2 * np.exp(-np.clip(LEFT['x'], 0, None) / 170) + 0.6 * np.exp(-((LEFT['x'] - 230) / 90) ** 2))
+MIDP['amp'] = MIDP['amp'] * 1.05
+RIGHTP['amp'] = RIGHTP['amp'] * 1.22
 DUST = make_twinklers(60, 24, lambda r, n: r.uniform(0, W, n), lambda r, n: r.uniform(-4.5, 4.5, n))
 DUST['k1'] = np.random.default_rng(25).integers(8, 30, DUST['n'])
 DUST['amp'] = DUST['amp'] * 0.45
@@ -148,10 +159,13 @@ def twinkle_pos(ps, t, c, lower):
     half = np.maximum(lower[xi] - c[xi], 30)
     if ps.get('wedge'):
         # left end: centred on the lower half of the sheet, a wedge ~150 px tall at the screen
-        # edge narrowing to the right
-        mid = 0.5 * (c[xi] + lower[xi])
+        # edge; from ~200 px on, spread evenly over the whole sheet like the reference
+        mid = c[xi] - 38                        # the reference's left cluster sits on the sheet's centre/upper part
         spread = 75 * np.clip(1 - px / 420, 0, 1) + 24
-        py = mid + ps['frac'] * spread
+        wedge = mid + ps['frac'] * spread
+        even = c[xi] + 12 + ps['frac_u'] * half * 1.1
+        wgt = np.clip(1 - px / 220, 0, 1)
+        py = wgt * wedge + (1 - wgt) * even
     else:
         py = c[xi] + 12 + ps['frac'] * half
     py = py + ps['vy'] * (T / TAU) * 0.12 * np.sin(2 * p + ps['ph1'])
@@ -187,23 +201,45 @@ yy = (np.arange(H, dtype=np.float32) / H)[:, None]
 # smoky unevenness in the glow at the ribbon's left end
 MOTTLE = (0.6 + 0.8 * cv2.GaussianBlur(np.random.default_rng(3).uniform(0, 1, (H, W)).astype(np.float32), (0, 0), 14) * 0 +
           cv2.resize(cv2.GaussianBlur(np.random.default_rng(3).uniform(0, 1, (H // 8, W // 8)).astype(np.float32), (0, 0), 1.6), (W, H)) * 0.9)
-FLOOR = (np.clip((yy - 0.66) / 0.34, 0, 1) ** 1.5 * 24.0 * (1.0 - 0.25 * np.abs(xn[None, :] - 0.45))).astype(np.float32)
+ROWS = np.arange(H, dtype=np.float32)[:, None]
+
+
+def floor_glow(t):
+    """Soft surface at the bottom (measured from the reference): its top edge sits near row 650
+    at the left edge and ~870 elsewhere, rolling gently; it brightens downwards to ~34 (left) /
+    22-28 (elsewhere) with a soft, slowly flowing smoky texture."""
+    p = TAU * t / T
+    top = (852 - 250 * np.exp(-xs / 270.0)
+           + 16 * np.sin(TAU * 0.55 * xn + p + 0.8) + 9 * np.sin(TAU * 1.3 * xn - 2 * p + 2.0)
+           + 14 * np.exp(-xs / 300.0) * np.sin(p + 0.4))
+    slope = (0.118 - 0.03 * np.exp(-xs / 270.0)) * (1 + 0.14 * np.clip((xs - 700) / 600.0, 0, 1)) * (1 + 0.10 * np.sin(TAU * 0.8 * xn - p + 1.1))
+    d = np.clip(ROWS - top[None, :], 0, None)
+    soft = np.clip(d / 60.0, 0, 1)
+    lin = d * slope[None, :] * soft * soft * (3 - 2 * soft)              # soft start, then a straight ramp
+    tex = 1 + 0.08 * np.sin(TAU * (2.1 * xn[None, :] + 0.9 * ROWS / H) + p) \
+            + 0.06 * np.sin(TAU * (3.3 * xn[None, :] - 1.4 * ROWS / H) - 2 * p + 1.3) \
+            + 0.05 * np.sin(TAU * (1.2 * xn[None, :] + 2.2 * ROWS / H) + 3 * p + 2.6)
+    return (lin * tex).astype(np.float32)
 
 
 def frame(i):
     t = i / FPS
     rib, c, lower = ribbon(t)
     # soft light pooled in the sheet at its left end
-    glow = 1.5 * np.exp(-(xs[None, :] / 170.0) ** 2 - ((np.arange(H)[:, None] - lower[0] + 30) / 60.0) ** 2) * MOTTLE
+    glow = 0.5 * np.exp(-(xs[None, :] / 260.0) ** 2 - ((np.arange(H)[:, None] - lower[0] + 40) / 150.0) ** 2) * MOTTLE
     val = rib + glow.astype(np.float32)
     img = 255 * (1 - np.exp(-val * GAIN))
+    if TONE_LUT is not None:                     # tone curve fitted to the reference's ribbon brightness
+        img = np.interp(img, TONE_LUT[0], TONE_LUT[1]).astype(np.float32)
+    if RIBBON_ONLY:
+        return img
     pts = particles(t, c, lower) * 255
     img = img + pts * (1 - img / 300)            # glints sit on top of the sheet (screen-like)
-    img = img + FLOOR
-    img += np.random.default_rng(i).uniform(-0.6, 0.6, (H, W)).astype(np.float32)  # dither (no banding)
+    img = img + floor_glow(t)
+    img += np.random.default_rng(i).uniform(-1.0, 1.0, (H, W)).astype(np.float32)  # dither (no banding)
     g = np.clip(img, 0, 255)
     # very slight warm-neutral tint like the reference
-    out = np.stack([g * 0.985, g, g * 1.0], -1)
+    out = np.stack([g, g, g], -1)                 # neutral grey, like the reference
     return np.clip(out + 0.5, 0, 255).astype(np.uint8)
 
 
