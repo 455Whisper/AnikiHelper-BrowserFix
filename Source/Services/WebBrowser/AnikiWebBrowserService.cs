@@ -457,6 +457,11 @@ namespace AnikiHelper.Services.WebBrowser
                 return;
             }
 
+            if (state.ClosePressed || state.BackPressed)
+            {
+                logger?.Info($"[AnikiHelper][WebBrowser][Buttons] {(state.ClosePressed ? "Select" : "B")} | Mode={viewMode}, Active={browserWindowActive}, GameMode={gamepadPassthrough}, YouTubeTV={youTubeTvSession}, Extensions={extensionsOverlay != null && extensionsOverlay.IsOpen}.");
+            }
+
             // Custom: L3 tap enters game controller mode, L3 hold (1s) leaves it.
             HandleGameModeChord(state);
             if (gamepadPassthrough)
@@ -485,7 +490,7 @@ namespace AnikiHelper.Services.WebBrowser
                 pointerController.SuspendInput();
                 ResetHomeStickState();
 
-                if (state.ClosePressed)
+                if (state.ClosePressed || (state.BackPressed && viewMode == AnikiWebBrowserViewMode.Home))
                 {
                     global::AnikiHelper.AnikiLog.Debug(logger, 
                         "[AnikiHelper][WebBrowser][ControllerRecovery] Close accepted while browser window is inactive.");
@@ -625,6 +630,16 @@ namespace AnikiHelper.Services.WebBrowser
                 logger?.Info($"[AnikiHelper][WebBrowser][CloseCheck] View/Select received | Mode={viewMode}, Active={browserWindowActive}, Bar={footerToggledOn}.");
             }
 
+            // B on the browser's own start page closes it back to the hub (on a web page only
+            // Select closes; B is left to the page). B isn't a rate-limited action, so this
+            // has to come before the cooldown check below.
+            if (state.BackPressed && viewMode == AnikiWebBrowserViewMode.Home)
+            {
+                logger?.Info("[AnikiHelper][WebBrowser] B on the start page: closing to the hub.");
+                InvokeOnUi(CloseCore);
+                return;
+            }
+
             if (!TryAcceptDiscreteAction(state))
             {
                 if (state.ClosePressed)
@@ -638,14 +653,6 @@ namespace AnikiHelper.Services.WebBrowser
 
             if (state.ClosePressed)
             {
-                InvokeOnUi(CloseCore);
-                return;
-            }
-
-            // B: close the browser back to the hub (pop-ups inside the browser handle B themselves above).
-            if (state.BackPressed)
-            {
-                logger?.Info($"[AnikiHelper][WebBrowser] B pressed: closing to the hub (Mode={viewMode}).");
                 InvokeOnUi(CloseCore);
                 return;
             }

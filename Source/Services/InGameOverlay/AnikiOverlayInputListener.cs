@@ -83,6 +83,8 @@ namespace AnikiHelper.Services.InGameOverlay
         private bool browserBackPressPending;
         private bool browserBackChordConsumed;
         private bool browserShortcutSuppressionActive;
+        private readonly System.Collections.Generic.Dictionary<ControllerInput, DateTime> browserLastPressUtc =
+            new System.Collections.Generic.Dictionary<ControllerInput, DateTime>();
         private bool leftStickSoloClickCandidate;
 
         private DateTime leftStickSoloPressedAt = DateTime.MinValue;
@@ -972,23 +974,50 @@ namespace AnikiHelper.Services.InGameOverlay
                 browserShortcutSuppressionActive = true;
             }
 
+            var now = DateTime.UtcNow;
+            if (transition.PressedNow)
+            {
+                browserLastPressUtc[button] = now;
+            }
+
+            // A chord button only counts if it was really pressed recently: a "held" state left
+            // over from a missed release must not turn a plain Select press into a chord.
+            Func<ControllerInput, bool> fresh = b =>
+                IsHeld(b) && browserLastPressUtc.TryGetValue(b, out var t) && (now - t).TotalSeconds < 4;
+            var chordPartner = fresh(ControllerInput.Guide) || fresh(ControllerInput.Start) ||
+                               fresh(ControllerInput.Y) || fresh(ControllerInput.X) ||
+                               fresh(ControllerInput.LeftStick) || fresh(ControllerInput.RightStick);
+
             if (button == ControllerInput.Back && transition.PressedNow)
             {
                 browserBackPressPending = true;
-                browserBackChordConsumed = false;
+                browserBackChordConsumed = chordPartner;
             }
-
-            if (browserBackPressPending && back &&
-                (guide || start || y || x || leftStick || rightStick))
+            else if (browserBackPressPending && back && transition.PressedNow &&
+                     (button == ControllerInput.Guide || button == ControllerInput.Start ||
+                      button == ControllerInput.Y || button == ControllerInput.X ||
+                      button == ControllerInput.LeftStick || button == ControllerInput.RightStick))
             {
                 browserBackChordConsumed = true;
                 browserShortcutSuppressionActive = true;
             }
 
+            if (browserBackPressPending && browserBackChordConsumed)
+            {
+                browserShortcutSuppressionActive = true;
+            }
+
+            // Select closes on release; also if its press was missed (no pending), as long as
+            // it wasn't part of a chord.
             var closePressedNow = button == ControllerInput.Back &&
                                   transition.ReleasedNow &&
-                                  browserBackPressPending &&
-                                  !browserBackChordConsumed;
+                                  !browserBackChordConsumed &&
+                                  (browserBackPressPending || !chordPartner);
+
+            if (button == ControllerInput.Back && transition.ReleasedNow)
+            {
+                logger?.Info($"[AnikiHelper][WebBrowser][Select] Released | Close={closePressedNow}, Pending={browserBackPressPending}, Chord={browserBackChordConsumed}, Partner={chordPartner}.");
+            }
 
             if (button == ControllerInput.Back && transition.ReleasedNow)
             {
