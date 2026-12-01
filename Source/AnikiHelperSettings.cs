@@ -3573,14 +3573,17 @@ namespace AnikiHelper
         private bool hubVideoCenterPageEnabled = true;
         private bool hubLoginVideoBackground = true;
         private bool silkBackgroundVideo = true;
-        private string silkColorMode = "Adaptive";
+        private string silkColorMode = "Black";
 
         /// <summary>Silk background colour: Adaptive (from the game art), Monthly, or a theme name.</summary>
         public string SilkColorMode
         {
             get => silkColorMode;
-            set => SetValue(ref silkColorMode, string.IsNullOrWhiteSpace(value) ? "Adaptive" : value);
+            set => SetValue(ref silkColorMode, string.IsNullOrWhiteSpace(value) ? "Black" : value);
         }
+
+        /// <summary>1 = Silk colour default is Black (earlier builds defaulted to Adaptive).</summary>
+        public int SilkColorModeVersion { get; set; }
 
         /// <summary>Silk background (white satin ribbon) on the login screen, hub and browser, with a silver intro.</summary>
         public bool SilkBackgroundVideo
@@ -7650,6 +7653,11 @@ namespace AnikiHelper
 
                 OpenWelcomeHubOnStartup = saved.OpenWelcomeHubOnStartup;
                 HubVideoCenterPageEnabled = saved.HubVideoCenterPageEnabled;
+                HubLoginVideoBackground = saved.HubLoginVideoBackground;
+                SilkBackgroundVideo = saved.SilkBackgroundVideo;
+                // Earlier builds defaulted the colour to Adaptive (and didn't load it): start from Black.
+                SilkColorMode = saved.SilkColorModeVersion >= 1 ? saved.SilkColorMode : "Black";
+                SilkColorModeVersion = 1;
                 HubAppsEnabled = saved.HubAppsEnabled;
                 HubAppSlot1ToolName = saved.HubAppSlot1ToolName ?? string.Empty;
                 HubAppSlot2ToolName = saved.HubAppSlot2ToolName ?? string.Empty;

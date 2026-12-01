@@ -1099,9 +1099,9 @@
                                                 <TextBlock Text="Silk colour" Style="{StaticResource SmallNoteText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                                 <ComboBox MinWidth="260" SelectedValuePath="Tag"
                                                           SelectedValue="{Binding Settings.SilkColorMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                                                <ComboBoxItem Content="Black (default)" Tag="Black"/>
                                                 <ComboBoxItem Content="Adaptive (colour of the selected game)" Tag="Adaptive"/>
                                                 <ComboBoxItem Content="Changes every month" Tag="Monthly"/>
-                                                <ComboBoxItem Content="Black" Tag="Black"/>
                                                 <ComboBoxItem Content="Blue" Tag="Blue"/>
                                                 <ComboBoxItem Content="Brown" Tag="Brown"/>
                                                 <ComboBoxItem Content="Green" Tag="Green"/>

@@ -143,6 +143,13 @@ namespace AnikiHelper.Services.UI
                     return;
                 }
 
+                // One shared video for login, hub and browser (no restarts between them).
+                if (SilkPlayer.ReplaceLoginVideo(media, log))
+                {
+                    log?.Info("[AnikiHelper][Silk] Login video " + Path.GetFileName(path) + " -> shared Silk video");
+                    return;
+                }
+
                 media.Source = VideoUri;
                 var colour = SilkColors.CreateEffect(log);
                 if (colour != null)

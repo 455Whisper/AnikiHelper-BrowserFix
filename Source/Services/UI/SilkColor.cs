@@ -282,7 +282,7 @@ namespace AnikiHelper.Services.UI
         private static double[] Compute()
         {
             Color top, bottom;
-            var mode = Mode?.Invoke() ?? Adaptive;
+            var mode = Mode?.Invoke() ?? "Black";
             Color[] theme;
             if (string.Equals(mode, Monthly, StringComparison.OrdinalIgnoreCase))
             {

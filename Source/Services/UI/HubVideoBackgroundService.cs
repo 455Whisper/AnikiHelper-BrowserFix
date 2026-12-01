@@ -34,6 +34,7 @@ namespace AnikiHelper.Services.UI
         private DispatcherTimer timer;
         private Grid hubOverlay;
         private LoopingVideoBackground background;
+        private Border silkHost;
         private Border hiddenBackground;
         private Uri loginVideo;
         private MediaElement loginMedia;
@@ -191,6 +192,35 @@ namespace AnikiHelper.Services.UI
                     return;
                 }
 
+                if (SilkBackground.IsSilk(source.LocalPath))
+                {
+                    // Silk: the one shared video (same as the login screen and browser) - never restarts.
+                    if (background != null)
+                    {
+                        background.Release();
+                        background = null;
+                    }
+
+                    if (silkHost == null || silkHost.Parent == null)
+                    {
+                        silkHost = SilkPlayer.CreateHost(logger);
+                        Grid.SetRowSpan(silkHost, 99);
+                        Grid.SetColumnSpan(silkHost, 99);
+                        Panel.SetZIndex(silkHost, -100);
+                        hubOverlay.Children.Insert(0, silkHost);
+                    }
+
+                    HideStillImage();
+                    SilkPlayer.UpdatePlayState();
+                    return;
+                }
+
+                if (silkHost != null)
+                {
+                    try { (silkHost.Parent as Panel)?.Children.Remove(silkHost); } catch { }
+                    silkHost = null;
+                }
+
                 if (background == null)
                 {
                     // Silk: coloured by the shader (theme / adaptive colour), fully opaque.
@@ -210,16 +240,7 @@ namespace AnikiHelper.Services.UI
 
                 background.Source = source;
 
-                // Hide the hub's still background image while the video plays behind the cards.
-                if (hiddenBackground == null)
-                {
-                    hiddenBackground = FindHubBackgroundImage();
-                    if (hiddenBackground != null)
-                    {
-                        hiddenBackground.Visibility = Visibility.Collapsed;
-                    }
-                }
-
+                HideStillImage();
                 background.UpdatePlayState();
             }
             catch (Exception ex)
@@ -286,8 +307,27 @@ namespace AnikiHelper.Services.UI
                 w.ActualWidth >= main.ActualWidth * 0.9 && w.ActualHeight >= main.ActualHeight * 0.9);
         }
 
+        /// <summary>Hide the hub's still background image while a video plays behind the cards.</summary>
+        private void HideStillImage()
+        {
+            if (hiddenBackground == null)
+            {
+                hiddenBackground = FindHubBackgroundImage();
+                if (hiddenBackground != null)
+                {
+                    hiddenBackground.Visibility = Visibility.Collapsed;
+                }
+            }
+        }
+
         private void Remove()
         {
+            if (silkHost != null)
+            {
+                try { (silkHost.Parent as Panel)?.Children.Remove(silkHost); } catch { }
+                silkHost = null;
+            }
+
             if (background != null)
             {
                 background.Release();

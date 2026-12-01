@@ -1259,7 +1259,14 @@ namespace AnikiHelper.Services.WebBrowser
             // (web pages cover it; it only plays on the home screen with Playnite in front).
             Uri backgroundVideo = null;
             try { backgroundVideo = BackgroundVideoProvider?.Invoke(); } catch { }
-            if (backgroundVideo != null)
+            if (backgroundVideo != null && global::AnikiHelper.Services.UI.SilkBackground.IsSilk(backgroundVideo.LocalPath))
+            {
+                // Silk: the one shared video (same moment as the hub/login screen, never restarts).
+                var silkHost = global::AnikiHelper.Services.UI.SilkPlayer.CreateHost(logger);
+                mainArea.Children.Add(silkHost);
+                homeView.Background = Brushes.Transparent;
+            }
+            else if (backgroundVideo != null)
             {
                 // The hub shows the video over its adaptive background (the colour picked from
                 // the last selected game's art); use the same layer here so both look the same.
