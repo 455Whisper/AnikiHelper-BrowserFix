@@ -2062,6 +2062,20 @@ namespace AnikiHelper
         [DontSerialize]
         public RelayCommand OpenWebBrowserHomeCommand { get; }
 
+        /// <summary>Check GitHub for a newer Aniki Helper build now (fullscreen settings button).</summary>
+        public RelayCommand CheckForUpdatesCommand { get; }
+
+        /// <summary>"Installed build N" for the settings.</summary>
+        [JsonIgnore]
+        public string InstalledBuildText
+        {
+            get
+            {
+                var n = global::AnikiHelper.Services.Updates.AnikiUpdateService.InstalledBuild;
+                return n > 0 ? "Installed: build " + n : "Installed: a build from before the updater";
+            }
+        }
+
         [DontSerialize]
         public RelayCommand CloseWebBrowserCommand { get; }
 
@@ -8324,6 +8338,10 @@ namespace AnikiHelper
 
             OpenWebBrowserHomeCommand = new RelayCommand(
                 () => plugin?.OpenWebBrowserHome()
+            );
+
+            CheckForUpdatesCommand = new RelayCommand(
+                () => plugin?.CheckForUpdatesNow()
             );
 
             CloseWebBrowserCommand = new RelayCommand(

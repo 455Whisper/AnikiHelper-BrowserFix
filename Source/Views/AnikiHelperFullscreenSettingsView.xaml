@@ -25,6 +25,21 @@
                 <Border Style="{DynamicResource AnikiHelperSettingsSectionSeparatorStyle}"/>
             </StackPanel>
 
+            <!-- UPDATES -->
+            <pctrls:ButtonEx Content="Check for updates"
+                             Command="{Binding Settings.CheckForUpdatesCommand}"
+                             Height="52"
+                             MinWidth="360"
+                             HorizontalAlignment="Left"
+                             Margin="10,0,0,6"/>
+
+            <TextBlock Text="{Binding Settings.InstalledBuildText, Mode=OneWay}"
+                       Style="{DynamicResource TextAnikiHelperSettingsStyleMini}" />
+
+            <pctrls:CheckBoxEx Content="Check for updates automatically (on start and every 6 hours)"
+                               IsChecked="{Binding Settings.AutoCheckUpdates}"
+                               Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
+
             <pctrls:CheckBoxEx Content="{DynamicResource WelcomeHubStartup_Enable}"
                                IsChecked="{Binding Settings.OpenWelcomeHubOnStartup}"
                                Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
