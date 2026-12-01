@@ -118,6 +118,12 @@ namespace AnikiHelper.Services.InGameOverlay
             get { return currentGame != null; }
         }
 
+        /// <summary>The overlay window (to own windows that must stay above it).</summary>
+        public Window OverlayWindow => overlayWindow;
+
+        /// <summary>Raised when the overlay appears (true) or goes away (false).</summary>
+        public event Action<bool> OverlayShownChanged;
+
         /// <summary>Opens the Spotify panel over the overlay (set by the plugin).</summary>
         public Action<Action> OpenSpotifyPanel { get; set; }
 
@@ -1863,6 +1869,10 @@ namespace AnikiHelper.Services.InGameOverlay
             overlayWindow = new AnikiInGameOverlayWindow(this);
             overlayWindow.ShowInTaskbar = false;
             overlayWindow.Closed += OverlayWindow_Closed;
+            overlayWindow.IsVisibleChanged += (s, e) =>
+            {
+                try { OverlayShownChanged?.Invoke(overlayWindow != null && overlayWindow.IsVisible); } catch { }
+            };
         }
 
         private void OverlayWindow_Closed(object sender, EventArgs e)

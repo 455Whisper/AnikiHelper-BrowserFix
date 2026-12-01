@@ -371,6 +371,18 @@ namespace AnikiHelper.Services.Spotify
                 Title = "Spotify now playing"
             };
 
+            if (window != null)
+            {
+                // Closed along with its owner (e.g. the in-game overlay window): start fresh next time.
+                window.Closed += (s, e) =>
+                {
+                    try { hideTimer?.Stop(); progressTimer?.Stop(); } catch { }
+                    StopWave();
+                    window = null;
+                    card = null;
+                };
+            }
+
             hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(ShowSeconds) };
             hideTimer.Tick += (s, e) => Hide();
             progressTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(250) };

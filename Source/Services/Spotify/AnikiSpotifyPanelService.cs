@@ -266,6 +266,97 @@ namespace AnikiHelper.Services.Spotify
         private string trackEndUri;
         private int trackEndRepeats;
 
+        // ======================= now playing card in the in-game overlay =======================
+        // Top right while the Aniki Control Center is open over a game; it steps aside while the
+        // Spotify panel is open and comes back when the panel closes.
+
+        private SpotifyNowPlayingToast overlayCard;
+        private bool overlayCardWanted;
+        private bool overlayCardHooked;
+
+        private Window overlayCardOwner;
+
+        /// <param name="owner">The overlay window: the card is owned by it so it always stays above it.</param>
+        public void ShowOverlayNowPlaying(Window owner)
+        {
+            RunOnUi(() =>
+            {
+                overlayCardWanted = true;
+                overlayCardOwner = owner;
+                if (!overlayCardHooked)
+                {
+                    overlayCardHooked = true;
+                    NowPlayingChanged += () => RunOnUi(() =>
+                    {
+                        if (overlayCardWanted)
+                        {
+                            var ignored = RefreshOverlayCardAsync();
+                        }
+                    });
+                }
+
+                var t = RefreshOverlayCardAsync();
+            });
+        }
+
+        public void HideOverlayNowPlaying()
+        {
+            RunOnUi(() =>
+            {
+                overlayCardWanted = false;
+                overlayCard?.Hide();
+            });
+        }
+
+        private async Task RefreshOverlayCardAsync()
+        {
+            try
+            {
+                if (!overlayCardWanted || IsOpen || !api.IsSignedIn)
+                {
+                    overlayCard?.HideImmediately();
+                    return;
+                }
+
+                var body = await FetchCurrentlyPlayingAsync();
+                if (!overlayCardWanted || IsOpen)
+                {
+                    return;
+                }
+
+                var item = body?["item"] as JObject;
+                if (item == null)
+                {
+                    overlayCard?.Hide();
+                    return;
+                }
+
+                var artists = item["artists"] as JArray;
+                var artist = artists != null
+                    ? string.Join(", ", artists.Select(a => (string)a["name"]).Where(n => !string.IsNullOrEmpty(n)))
+                    : (string)item["show"]?["name"];
+                var images = (item["album"]?["images"] ?? item["images"] ?? item["show"]?["images"]) as JArray;
+                if (overlayCard == null)
+                {
+                    overlayCard = new SpotifyNowPlayingToast(LogoPath, ToastCorner.TopRight) { Pinned = true };
+                }
+
+                overlayCard.OwnerWindow = overlayCardOwner;
+
+                overlayCard.Show(
+                    (string)item["name"],
+                    artist,
+                    PickImage(images, 300),
+                    (double?)body["progress_ms"] ?? 0,
+                    (double?)item["duration_ms"] ?? 0,
+                    (bool?)body["is_playing"] ?? false);
+            }
+            catch (Exception ex)
+            {
+                logger?.Debug("[AnikiHelper][Spotify] Overlay now playing card failed: " + ex.Message);
+            }
+        }
+
         private void OnLocalTrackChanged()
         {
             expectedTitle = mediaWatcher.Title;
@@ -683,6 +774,7 @@ namespace AnikiHelper.Services.Spotify
                 }
 
                 overOverlayClosed = onClosed;
+                overlayCard?.HideImmediately();
                 Open(null);
                 if (!IsOpen)
                 {
@@ -812,6 +904,16 @@ namespace AnikiHelper.Services.Spotify
                 CloseSide(false);
                 ReleaseExclusiveController();
                 var returnTo = audioOnly ? audioOnlyClosed : overOverlayClosed;
+                if (overlayCardWanted)
+                {
+                    var back = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(320) };
+                    back.Tick += (s, e) =>
+                    {
+                        back.Stop();
+                        var ignored = RefreshOverlayCardAsync();
+                    };
+                    back.Start();
+                }
                 var wasAudioOnly = audioOnly || overOverlayClosed != null;
                 audioOnly = false;
                 audioOnlyClosed = null;

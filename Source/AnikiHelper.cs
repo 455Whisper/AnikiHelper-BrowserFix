@@ -8768,6 +8768,18 @@ namespace AnikiHelper
             if (inGameOverlayService != null && spotifyPanelService != null)
             {
                 inGameOverlayService.OpenSpotifyPanel = onClosed => spotifyPanelService?.OpenOverOverlay(onClosed);
+                // Now playing card in the overlay's top right while it is open.
+                inGameOverlayService.OverlayShownChanged += shown =>
+                {
+                    if (shown)
+                    {
+                        spotifyPanelService?.ShowOverlayNowPlaying(inGameOverlayService?.OverlayWindow);
+                    }
+                    else
+                    {
+                        spotifyPanelService?.HideOverlayNowPlaying();
+                    }
+                };
                 inGameOverlayService.PanelOverOverlay = () =>
                     spotifyPanelService?.IsOpen == true && inGameOverlayService?.IsOverlayVisible == true;
             }
