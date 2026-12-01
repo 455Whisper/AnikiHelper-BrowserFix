@@ -3369,19 +3369,9 @@ namespace AnikiHelper.Services.Spotify
 
         private void SetHeaderCover(string url)
         {
-            playlistCover.Source = null;
-            if (!string.IsNullOrEmpty(url))
-            {
-                try
-                {
-                    playlistCover.Source = new BitmapImage(new Uri(url));
-                }
-                catch
-                {
-                }
-            }
-
-            playlistCoverGlyph.Visibility = playlistCover.Source == null ? Visibility.Visible : Visibility.Collapsed;
+            // The glyph sits under the cover: it shows until the cover loads (or if it can't).
+            SpotifyCoverLoader.SetUrl(playlistCover, string.IsNullOrEmpty(url) ? null : url);
+            playlistCoverGlyph.Visibility = Visibility.Visible;
         }
 
         private async Task OpenPlaylistAsync(SpotifyListItem playlist, int focusIndex = 0)
@@ -4076,6 +4066,7 @@ namespace AnikiHelper.Services.Spotify
 
         private const string PanelXaml = @"
 <Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+        xmlns:sp='clr-namespace:AnikiHelper.Services.Spotify;assembly=AnikiHelper'
         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
         x:Name='Root' Background='#FF141414' CornerRadius='0,0,20,20'
         BorderBrush='#26FFFFFF' BorderThickness='1,0,1,1'
@@ -4186,8 +4177,26 @@ namespace AnikiHelper.Services.Spotify
             <ColumnDefinition Width='64'/>
             <ColumnDefinition Width='*'/>
           </Grid.ColumnDefinitions>
-          <Border Width='60' Height='60' CornerRadius='6' Background='#2A2A2A' ClipToBounds='True'>
-            <Image Source='{Binding ImageUrl, TargetNullValue={x:Null}}' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+          <Border Width='60' Height='60' CornerRadius='6' Background='#2A2A2A' SnapsToDevicePixels='True'>
+            <Border.Clip>
+              <RectangleGeometry Rect='0,0,60,60' RadiusX='6' RadiusY='6'/>
+            </Border.Clip>
+            <Grid>
+              <TextBlock Text='&#xE8D6;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='24' Foreground='#59FFFFFF'
+                         HorizontalAlignment='Center' VerticalAlignment='Center'/>
+              <Grid x:Name='LikedTile' Visibility='Collapsed'>
+                <Grid.Background>
+                  <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                    <GradientStop Color='#4B2FD1' Offset='0'/>
+                    <GradientStop Color='#8C8CF0' Offset='1'/>
+                  </LinearGradientBrush>
+                </Grid.Background>
+                <TextBlock Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='24' Foreground='#FFFFFF'
+                           HorizontalAlignment='Center' VerticalAlignment='Center'/>
+              </Grid>
+              <Image sp:SpotifyCoverLoader.DecodeWidth='120' sp:SpotifyCoverLoader.Url='{Binding ImageUrl}'
+                     Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+            </Grid>
           </Border>
           <StackPanel Grid.Column='1' Margin='18,0,0,0' VerticalAlignment='Center'>
             <TextBlock Text='{Binding Title}' FontSize='22' FontWeight='SemiBold' Foreground='#FFFFFF' TextTrimming='CharacterEllipsis'/>
@@ -4195,6 +4204,11 @@ namespace AnikiHelper.Services.Spotify
           </StackPanel>
         </Grid>
       </Button>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding='{Binding IsLiked}' Value='True'>
+          <Setter TargetName='LikedTile' Property='Visibility' Value='Visible'/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
   </Border.Resources>
 
@@ -4260,22 +4274,30 @@ namespace AnikiHelper.Services.Spotify
               <ColumnDefinition Width='Auto'/>
               <ColumnDefinition Width='*'/>
             </Grid.ColumnDefinitions>
-            <Border Width='200' Height='200' CornerRadius='10' ClipToBounds='True'>
-              <Border.Background>
-                <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
-                  <GradientStop Color='#4B2FD1' Offset='0'/>
-                  <GradientStop Color='#8C8CF0' Offset='1'/>
-                </LinearGradientBrush>
-              </Border.Background>
-              <Border.Effect>
-                <DropShadowEffect BlurRadius='24' ShadowDepth='5' Opacity='0.55'/>
-              </Border.Effect>
+            <!-- Shadow and the rounded cover are separate layers: an effect on a clipped
+                 element gives ragged edges. The cover is clipped to real rounded corners. -->
+            <Grid Width='200' Height='200' SnapsToDevicePixels='True'>
+              <Border CornerRadius='10' Background='#4B2FD1'>
+                <Border.Effect>
+                  <DropShadowEffect BlurRadius='24' ShadowDepth='5' Opacity='0.55'/>
+                </Border.Effect>
+              </Border>
               <Grid>
+                <Grid.Clip>
+                  <RectangleGeometry Rect='0,0,200,200' RadiusX='10' RadiusY='10'/>
+                </Grid.Clip>
+                <Grid.Background>
+                  <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                    <GradientStop Color='#4B2FD1' Offset='0'/>
+                    <GradientStop Color='#8C8CF0' Offset='1'/>
+                  </LinearGradientBrush>
+                </Grid.Background>
                 <TextBlock x:Name='PlaylistCoverGlyph' Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets'
                            FontSize='72' Foreground='#FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
-                <Image x:Name='PlaylistCover' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+                <Image x:Name='PlaylistCover' sp:SpotifyCoverLoader.DecodeWidth='400'
+                       Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
               </Grid>
-            </Border>
+            </Grid>
             <StackPanel Grid.Column='1' Margin='28,0,0,0' VerticalAlignment='Center'>
               <TextBlock x:Name='PlaylistTitle' FontSize='34' FontWeight='Bold' Foreground='#FFFFFF'
                          TextWrapping='Wrap' TextTrimming='CharacterEllipsis' MaxHeight='92'/>
