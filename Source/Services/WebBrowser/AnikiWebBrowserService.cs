@@ -465,6 +465,14 @@ namespace AnikiHelper.Services.WebBrowser
                 return;
             }
 
+            // YouTube's TV app (phone cast): it is driven by keys, not a mouse pointer. Send the
+            // controller as keys straight into the page (works whatever window Windows thinks is
+            // in front) and keep the controller away from Playnite's menus behind.
+            if (HandleYouTubeTvInput(state))
+            {
+                return;
+            }
+
             // First controller input restores browser focus; close still works as a failsafe.
             if (!browserWindowActive && IsBrowserOrPageForeground())
             {
@@ -630,6 +638,14 @@ namespace AnikiHelper.Services.WebBrowser
 
             if (state.ClosePressed)
             {
+                InvokeOnUi(CloseCore);
+                return;
+            }
+
+            // B: close the browser back to the hub (pop-ups inside the browser handle B themselves above).
+            if (state.BackPressed)
+            {
+                logger?.Info($"[AnikiHelper][WebBrowser] B pressed: closing to the hub (Mode={viewMode}).");
                 InvokeOnUi(CloseCore);
                 return;
             }
@@ -3028,6 +3044,102 @@ namespace AnikiHelper.Services.WebBrowser
         private void Core_WindowCloseRequested(object sender, object e)
         {
             CloseCore();
+        }
+
+        private DateTime lastTvFocusUtc = DateTime.MinValue;
+
+        /// <summary>Controller -> keys for YouTube's TV app. Returns true when the input was used.</summary>
+        private bool HandleYouTubeTvInput(WebBrowserGamepadInputState state)
+        {
+            if (!youTubeTvSession || viewMode != AnikiWebBrowserViewMode.Web || windowHost == null || !windowHost.IsVisible ||
+                state.ClosePressed || (extensionsOverlay != null && extensionsOverlay.IsOpen))
+            {
+                return false;
+            }
+
+            string key = null;
+            var vk = 0;
+            if (state.DPadUpPressed) { key = "ArrowUp"; vk = 38; }
+            else if (state.DPadDownPressed) { key = "ArrowDown"; vk = 40; }
+            else if (state.DPadLeftPressed) { key = "ArrowLeft"; vk = 37; }
+            else if (state.DPadRightPressed) { key = "ArrowRight"; vk = 39; }
+            else if (state.ActivatePressed || state.EnterPressed) { key = "Enter"; vk = 13; }
+            else if (state.BackPressed) { key = "Escape"; vk = 27; }          // back (at the top it leaves the TV app)
+            else if (state.KeyboardPressed) { key = "MediaPlayPause"; vk = 179; }
+            else if (state.PreviousPressed) { key = "MediaRewind"; vk = 227; }
+            else if (state.NextPressed) { key = "MediaFastForward"; vk = 228; }
+
+            if (key != null)
+            {
+                if (!browserWindowActive && (DateTime.UtcNow - lastTvFocusUtc).TotalSeconds > 1)
+                {
+                    lastTvFocusUtc = DateTime.UtcNow;
+                    InvokeOnUi(BringBrowserToForeground);
+                }
+
+                var k = key;
+                var v = vk;
+                InvokeOnUi(() =>
+                {
+                    AcquireExclusiveControllerProcessing();   // Playnite's menus stop reacting
+                    SendPageKey(k, v);
+                });
+            }
+
+            // The TV app has no mouse pointer: nothing else (stick pointer, held A) goes through.
+            pointerController.SuspendInput();
+            return true;
+        }
+
+        private void SendPageKey(string key, int vk)
+        {
+            try
+            {
+                var core = webView?.CoreWebView2;
+                if (core == null)
+                {
+                    return;
+                }
+
+                var text = vk == 13 ? ",\"text\":\"\\r\",\"unmodifiedText\":\"\\r\"" : string.Empty;
+                var down = "{\"type\":\"keyDown\",\"key\":\"" + key + "\",\"code\":\"" + key + "\",\"windowsVirtualKeyCode\":" + vk +
+                           ",\"nativeVirtualKeyCode\":" + vk + text + "}";
+                var up = "{\"type\":\"keyUp\",\"key\":\"" + key + "\",\"code\":\"" + key + "\",\"windowsVirtualKeyCode\":" + vk +
+                         ",\"nativeVirtualKeyCode\":" + vk + "}";
+                core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", down).ContinueWith(t =>
+                {
+                    InvokeOnUi(() =>
+                    {
+                        try { webView?.CoreWebView2?.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", up); } catch { }
+                    });
+                });
+            }
+            catch (Exception ex)
+            {
+                global::AnikiHelper.AnikiLog.Debug(logger, ex, "[AnikiHelper][WebBrowser] TV key failed.");
+            }
+        }
+
+        /// <summary>After a phone cast opens the browser: bring it to the front and take the controller.</summary>
+        public void FocusForCast()
+        {
+            foreach (var delay in new[] { 300, 1200, 3000 })
+            {
+                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(delay) };
+                timer.Tick += (s, e) =>
+                {
+                    timer.Stop();
+                    if (!IsOpen || closing)
+                    {
+                        return;
+                    }
+
+                    BringBrowserToForeground();
+                    AcquireExclusiveControllerProcessing();
+                    try { webView?.Focus(); } catch { }
+                };
+                timer.Start();
+            }
         }
 
         private void BringBrowserToForeground()

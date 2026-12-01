@@ -128,6 +128,109 @@ namespace AnikiHelper.Services.UI
             }
         }
 
+        // Screens that get the shared Silk video behind their content (root grid name -> inner grids
+        // whose solid backgrounds are cleared so the video shows through).
+        private static readonly System.Collections.Generic.Dictionary<string, string[]> Backdrops =
+            new System.Collections.Generic.Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                { "ProfileViewRoot", new[] { "PlayerProfileRoot" } },
+            };
+
+        private static bool backdropsRegistered;
+
+        /// <summary>Put the shared video behind the profile screen (and any other listed screen).</summary>
+        public static void RegisterBackdrops(ILogger logger)
+        {
+            if (backdropsRegistered)
+            {
+                return;
+            }
+
+            backdropsRegistered = true;
+            log = log ?? logger;
+            try
+            {
+                EventManager.RegisterClassHandler(typeof(Grid), FrameworkElement.LoadedEvent,
+                    new RoutedEventHandler((s, e) =>
+                    {
+                        var grid = s as Grid;
+                        string[] inner;
+                        if (grid == null || string.IsNullOrEmpty(grid.Name) || !Backdrops.TryGetValue(grid.Name, out inner))
+                        {
+                            return;
+                        }
+
+                        AddBackdrop(grid, inner);
+                    }));
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Silk] Could not watch for screens.");
+            }
+        }
+
+        private static void AddBackdrop(Grid root, string[] inner)
+        {
+            try
+            {
+                if (!Active || IsEnabled == null)
+                {
+                    return;
+                }
+
+                foreach (var child in root.Children)
+                {
+                    if (child is Border && Equals(((Border)child).Tag, "SilkBackdrop"))
+                    {
+                        return; // already there
+                    }
+                }
+
+                var host = SilkPlayer.CreateHost(log);
+                host.Tag = "SilkBackdrop";
+                Grid.SetRowSpan(host, Math.Max(1, root.RowDefinitions.Count));
+                Grid.SetColumnSpan(host, Math.Max(1, root.ColumnDefinitions.Count));
+                Panel.SetZIndex(host, -100);
+                root.Children.Insert(0, host);
+                foreach (var name in inner)
+                {
+                    var g = root.FindName(name) as Panel ?? FindNamed(root, name) as Panel;
+                    if (g != null)
+                    {
+                        g.Background = System.Windows.Media.Brushes.Transparent;
+                    }
+                }
+
+                log?.Info("[AnikiHelper][Silk] Shared video behind " + root.Name + ".");
+            }
+            catch (Exception ex)
+            {
+                log?.Warn(ex, "[AnikiHelper][Silk] Backdrop failed for " + root.Name + ".");
+            }
+        }
+
+        private static DependencyObject FindNamed(DependencyObject parent, string name)
+        {
+            var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+            for (var i = 0; i < count; i++)
+            {
+                var c = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                var fe = c as FrameworkElement;
+                if (fe != null && fe.Name == name)
+                {
+                    return c;
+                }
+
+                var found = FindNamed(c, name);
+                if (found != null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
         private static void SwapIfLoginVideo(MediaElement media)
         {
             try

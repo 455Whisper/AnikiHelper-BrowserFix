@@ -2355,8 +2355,9 @@ namespace AnikiHelper
         {
             if (page < 1 || page > HubMaxPage) return false;
             if (page == 1) return true;
-            if (HubAppsPageNumber > 0 && page == HubAppsPageNumber) return ShowHubAppsPage;
-            if (page == HubLibraryOverviewPageNumber || page == HubLibraryRecommendedPageNumber) return true;
+            if (HubAppsPageNumber > 0 && page == HubAppsPageNumber) return ShowHubAppsPage && HubShowAppsTab;
+            if (page == HubLibraryOverviewPageNumber) return HubShowLibraryTab;
+            if (page == HubLibraryRecommendedPageNumber) return HubShowRecommendedTab;
             if (HubVideoCenterPageNumber > 0 && page == HubVideoCenterPageNumber) return ShowHubVideoCenterPage;
             if (page == HubFriendActivityPageNumber) return ShowHubFriendActivityPage;
             if (page == HubLatestCapturesPageNumber) return HasHubMemory;
@@ -2462,13 +2463,28 @@ namespace AnikiHelper
         public void NextHubPage()
         {
             EnsureHubAppsSoftwareToolsLoaded();
-            HubCurrentPage++;
+            // LB/RB skip sections that are turned off or have nothing to show.
+            for (var p = HubCurrentPage + 1; p <= HubMaxPage; p++)
+            {
+                if (IsHubPageAvailable(p))
+                {
+                    HubCurrentPage = p;
+                    return;
+                }
+            }
         }
 
         public void PreviousHubPage()
         {
             EnsureHubAppsSoftwareToolsLoaded();
-            HubCurrentPage--;
+            for (var p = HubCurrentPage - 1; p >= 1; p--)
+            {
+                if (IsHubPageAvailable(p))
+                {
+                    HubCurrentPage = p;
+                    return;
+                }
+            }
         }
 
         [DontSerialize]
@@ -3588,6 +3604,30 @@ namespace AnikiHelper
         private bool hubLoginVideoBackground = true;
         private bool silkBackgroundVideo = true;
         private string silkColorMode = "Black";
+        private bool hubShowAppsTab;
+        private bool hubShowLibraryTab;
+        private bool hubShowRecommendedTab;
+
+        /// <summary>Hub section 'Features &amp; Apps' in LB/RB (off by default).</summary>
+        public bool HubShowAppsTab
+        {
+            get => hubShowAppsTab;
+            set { SetValue(ref hubShowAppsTab, value); NotifyHubPageDotProperties(); }
+        }
+
+        /// <summary>Hub section 'Your library' in LB/RB (off by default).</summary>
+        public bool HubShowLibraryTab
+        {
+            get => hubShowLibraryTab;
+            set { SetValue(ref hubShowLibraryTab, value); NotifyHubPageDotProperties(); }
+        }
+
+        /// <summary>Hub section 'Recommended in your library' in LB/RB (off by default).</summary>
+        public bool HubShowRecommendedTab
+        {
+            get => hubShowRecommendedTab;
+            set { SetValue(ref hubShowRecommendedTab, value); NotifyHubPageDotProperties(); }
+        }
         private bool autoCheckUpdates = true;
 
         /// <summary>Check this fork's GitHub releases for new builds (on start and every 6 hours).</summary>
@@ -7684,6 +7724,9 @@ namespace AnikiHelper
                 SilkColorMode = saved.SilkColorModeVersion >= 1 ? saved.SilkColorMode : "Black";
                 SilkColorModeVersion = 1;
                 AutoCheckUpdates = saved.AutoCheckUpdates;
+                HubShowAppsTab = saved.HubShowAppsTab;
+                HubShowLibraryTab = saved.HubShowLibraryTab;
+                HubShowRecommendedTab = saved.HubShowRecommendedTab;
                 LastPromptedUpdateBuild = saved.LastPromptedUpdateBuild;
                 HubAppsEnabled = saved.HubAppsEnabled;
                 HubAppSlot1ToolName = saved.HubAppSlot1ToolName ?? string.Empty;
@@ -9772,7 +9815,7 @@ namespace AnikiHelper
             {
                 return new AnikiOverlayAppItem
                 {
-                    Name = Loc("HubFeature_SteamStore", "Steam Store"),
+                    Name = Loc("HubFeature_SteamStore", "Store"),
                     ActionId = HubFeatureSteamStoreId,
                     IconPath = ResolveActiveThemeFeatureAssetPath("SteamStore_Icon.png"),
                     BackgroundImagePath = ResolveActiveThemeFeatureAssetPath("SteamStore_Background.png")

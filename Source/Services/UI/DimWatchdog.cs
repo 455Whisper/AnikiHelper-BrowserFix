@@ -20,6 +20,10 @@ namespace AnikiHelper.Services.UI
     {
         private readonly ILogger logger;
         private WeakReference lastFocus;
+        private DispatcherTimer guard;
+        private System.Reflection.PropertyInfo childOpenedProperty;
+        private object childOpenedModel;
+        private DateTime lastGuardLogUtc = DateTime.MinValue;
         private DateTime lastActivatedScanUtc = DateTime.MinValue;
 
         public DimWatchdog(ILogger logger)
@@ -48,6 +52,14 @@ namespace AnikiHelper.Services.UI
                 }
 
                 Later(90000, () => Scan("baseline 90s after start"));
+
+                // Playnite recomputes its dim flag (ChildOpened) whenever any window loads/closes, and
+                // our own windows (intro overlay, Spotify panel, toasts) count as its children - so the
+                // hub could dim with nothing open, and stay dim after the side menu closed. Only a
+                // visible Playnite menu/dialog should dim: clear the flag as soon as none is open.
+                guard = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
+                guard.Tick += (s, e) => GuardDim();
+                guard.Start();
             }
             catch (Exception ex)
             {
@@ -90,6 +102,7 @@ namespace AnikiHelper.Services.UI
                 return;
             }
 
+            Later(60, () => ClearStuckChildOpened(main));
             Later(600, () =>
             {
                 try
@@ -99,7 +112,7 @@ namespace AnikiHelper.Services.UI
 
                     if (!main.IsVisible || OtherLargeWindowOpen(main))
                     {
-                        Later(1500, () => ClearStuckChildOpened(main));
+                        ClearStuckChildOpened(main);
                         return;
                     }
 
@@ -152,7 +165,62 @@ namespace AnikiHelper.Services.UI
             return false;
         }
 
+        /// <summary>Clears Playnite's dim flag whenever it's on but no Playnite menu/dialog is open.</summary>
+        private void GuardDim()
+        {
+            try
+            {
+                var main = Application.Current?.MainWindow;
+                if (main == null || !main.IsVisible)
+                {
+                    return;
+                }
+
+                var model = main.DataContext;
+                if (model == null)
+                {
+                    return;
+                }
+
+                if (!ReferenceEquals(model, childOpenedModel))
+                {
+                    childOpenedModel = model;
+                    childOpenedProperty = model.GetType().GetProperty("ChildOpened",
+                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    if (childOpenedProperty != null && childOpenedProperty.PropertyType != typeof(bool))
+                    {
+                        childOpenedProperty = null;
+                    }
+                }
+
+                if (childOpenedProperty == null || !Equals(childOpenedProperty.GetValue(model), true))
+                {
+                    return;
+                }
+
+                foreach (Window other in Application.Current.Windows)
+                {
+                    if (other != main && other.IsVisible && other.GetType().FullName.StartsWith("Playnite.", StringComparison.Ordinal))
+                    {
+                        return; // a real Playnite menu/dialog is open: dimming is right
+                    }
+                }
+
+                var quiet = (DateTime.UtcNow - lastGuardLogUtc).TotalSeconds < 30;
+                ClearStuckChildOpened(main, quiet);
+                lastGuardLogUtc = DateTime.UtcNow;
+            }
+            catch
+            {
+            }
+        }
+
         private void ClearStuckChildOpened(Window main)
+        {
+            ClearStuckChildOpened(main, false);
+        }
+
+        private void ClearStuckChildOpened(Window main, bool quiet)
         {
             try
             {
@@ -206,8 +274,11 @@ namespace AnikiHelper.Services.UI
                 var notify = model.GetType().GetMethod("OnPropertyChanged", flags, null, new[] { typeof(string) }, null);
                 try { notify?.Invoke(model, new object[] { "ChildOpened" }); } catch { }
 
-                logger?.Info("[AnikiHelper][DimCheck] Cleared stuck ChildOpened on " + model.GetType().Name +
-                             " (now " + property.GetValue(model) + ").");
+                if (!quiet)
+                {
+                    logger?.Info("[AnikiHelper][DimCheck] Cleared stuck ChildOpened on " + model.GetType().Name +
+                                 " (now " + property.GetValue(model) + ").");
+                }
             }
             catch (Exception ex)
             {

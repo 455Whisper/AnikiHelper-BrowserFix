@@ -1573,14 +1573,35 @@ namespace AnikiHelper.Services.Spotify
             try
             {
                 ReleaseExclusiveController();
-                if (wasVisible)
+                // The panel stays on screen; Playnite's keyboard opens on top of it.
+                window.Topmost = false;
+                var raise = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+                var ticks = 0;
+                raise.Tick += (s, e) =>
                 {
-                    window.Hide();
-                }
+                    // SelectString runs a nested message loop, so this still ticks while it's open.
+                    if (++ticks > 75)
+                    {
+                        raise.Stop();
+                        return;
+                    }
 
-                try { Application.Current?.MainWindow?.Activate(); } catch { }
+                    foreach (Window w in Application.Current.Windows)
+                    {
+                        if (w != window && w != Application.Current.MainWindow && w.IsVisible &&
+                            w.GetType().FullName.StartsWith("Playnite.", StringComparison.Ordinal))
+                        {
+                            w.Topmost = true;
+                            w.Activate();
+                            raise.Stop();
+                            return;
+                        }
+                    }
+                };
+                raise.Start();
                 var result = global::Playnite.SDK.API.Instance.Dialogs.SelectString(
                     "Search Spotify", "Spotify", lastSearch ?? string.Empty);
+                raise.Stop();
                 submitted = result != null && result.Result;
                 query = result?.SelectedString;
             }
@@ -1592,6 +1613,11 @@ namespace AnikiHelper.Services.Spotify
             finally
             {
                 keyboardSessionOpen = false;
+                if (window != null)
+                {
+                    window.Topmost = true;
+                }
+
                 if (IsOpen && window != null && !closing)
                 {
                     if (wasVisible && !window.IsVisible)

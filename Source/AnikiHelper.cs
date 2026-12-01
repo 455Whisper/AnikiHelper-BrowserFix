@@ -296,6 +296,7 @@ namespace AnikiHelper
         private readonly FilterBackgroundService filterBackgroundService;
         private readonly HubVideoBackgroundService hubVideoBackgroundService;
         private global::AnikiHelper.Services.Updates.AnikiUpdateService updateService;
+        private global::AnikiHelper.Services.UI.CursorAutoHide cursorAutoHide;
         private readonly AnikiScreenSaverService screenSaverService;
         private readonly NavigationFixService horizontalFocusFixService;
         private readonly KonamiCodeService konamiCodeService;
@@ -8591,7 +8592,11 @@ namespace AnikiHelper
                     logger,
                     "Playnite",
                     Path.Combine(GetPluginUserDataPath(), "WebBrowser"),
-                    url => System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() => OpenWebBrowser(url, "YouTube"))),
+                    url => System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        OpenWebBrowser(url, "YouTube");
+                        webBrowserService?.FocusForCast();   // take focus + the controller (Playnite's menus stop reacting)
+                    })),
                     () => System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() => { if (webBrowserService?.IsShowingYouTubeTv == true) { CloseWebBrowser(); } })),
                     () => webBrowserService?.IsShowingYouTubeTv == true);
                 youTubeCastReceiver.Start();
@@ -8710,6 +8715,20 @@ namespace AnikiHelper
             // fullscreen window is built).
             global::AnikiHelper.Services.UI.SilkBackground.IsEnabled = () => Settings?.SilkBackgroundVideo == true;
             global::AnikiHelper.Services.UI.SilkBackground.RegisterLoginVideoSwap(logger);
+            global::AnikiHelper.Services.UI.SilkBackground.RegisterBackdrops(logger);
+            // 'Steam Store' is called just 'Store' (top-level app resources win over the theme's).
+            try
+            {
+                var res = System.Windows.Application.Current?.Resources;
+                if (res != null)
+                {
+                    res["LOCSteamStoreTitle"] = "Store";
+                    res["HubFeature_SteamStore"] = "Store";
+                }
+            }
+            catch
+            {
+            }
             global::AnikiHelper.Services.UI.SilkColors.Mode = () => Settings?.SilkColorMode;
 
             hubVideoBackgroundService = new HubVideoBackgroundService(
@@ -21357,6 +21376,18 @@ namespace AnikiHelper
                         {
                             logger.Warn(ex, "[AnikiHelper][Update] Could not start the update checker.");
                         }
+
+                        try
+                        {
+                            // Mouse pointer hides after 5 s idle over Playnite (the browser does its own).
+                            cursorAutoHide = cursorAutoHide ?? new global::AnikiHelper.Services.UI.CursorAutoHide(
+                                () => webBrowserService?.IsOpen == true);
+                            cursorAutoHide.Start();
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.Warn(ex, "[AnikiHelper][Cursor] Could not start cursor auto-hide.");
+                        }
                         screenSaverService?.Start();
                         DebugLog($"[AnikiHelper][OnApplicationStarted] anikiThemeSettingsService.LoadAndApply + migrations + filter backgrounds + ScreenSaver took {sw.ElapsedMilliseconds}ms");
                     }
@@ -23518,6 +23549,7 @@ namespace AnikiHelper
             try { filterBackgroundService?.Stop(); } catch { }
             try { hubVideoBackgroundService?.Dispose(); } catch { }
             try { updateService?.Dispose(); } catch { }
+            try { cursorAutoHide?.Dispose(); } catch { }
             try { screenSaverService?.Dispose(); } catch { }
             try { videoLibraryManagerWindow?.Close(); } catch { }
             videoLibraryManagerWindow = null;

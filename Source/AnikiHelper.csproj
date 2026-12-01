@@ -173,6 +173,7 @@
     <Compile Include="Services\UI\SilkBackground.cs" />
     <Compile Include="Services\UI\SilkColor.cs" />
     <Compile Include="Services\UI\SilkPlayer.cs" />
+    <Compile Include="Services\UI\CursorAutoHide.cs" />
     <Compile Include="Services\Updates\AnikiUpdateService.cs" />
     <Compile Include="Services\UI\ImageMemoryCache.cs" />
     <Compile Include="Services\Video\FullscreenShutdownVideoHook.cs" />

@@ -40,6 +40,17 @@
                                IsChecked="{Binding Settings.AutoCheckUpdates}"
                                Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
 
+            <!-- HUB SECTIONS (LB/RB) -->
+            <pctrls:CheckBoxEx Content="Hub: show the 'Features &amp; Apps' section"
+                               IsChecked="{Binding Settings.HubShowAppsTab}"
+                               Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
+            <pctrls:CheckBoxEx Content="Hub: show the 'Your library' section"
+                               IsChecked="{Binding Settings.HubShowLibraryTab}"
+                               Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
+            <pctrls:CheckBoxEx Content="Hub: show the 'Recommended in your library' section"
+                               IsChecked="{Binding Settings.HubShowRecommendedTab}"
+                               Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
+
             <pctrls:CheckBoxEx Content="{DynamicResource WelcomeHubStartup_Enable}"
                                IsChecked="{Binding Settings.OpenWelcomeHubOnStartup}"
                                Style="{DynamicResource AnikiHelperSettingsCheckBoxStyle}"/>
