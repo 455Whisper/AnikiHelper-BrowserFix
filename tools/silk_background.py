@@ -91,47 +91,44 @@ def ribbon(t):
 # ---------------- particles ----------------
 # Every particle lives for T/k seconds (k an integer per particle) so the whole thing loops;
 # each life it is re-born at a new (hashed) spot.
-def hash01(*a):
-    acc = 0.0
-    for x, m in zip(a, (12.9898, 78.233, 37.719, 4.581)):
-        acc = acc + np.asarray(x, np.float64) * m
-    v = np.sin(acc) * 43758.5453
-    v = v - np.floor(v)
-    v = np.sin(v * 91.3458 + acc * 0.0137) * 24634.6345   # second round: no visible patterns
-    return v - np.floor(v)
-
-
-def make_set(n, kmin, kmax, seed):
+# Measured from the reference (black section): ~110 visible dots per frame - about 48 in the left
+# 300 px, 36 across the middle, 28 on the right; they ride with the sheet and hardly drift
+# (median 0 px/s, +-4 px/s sideways, +-9 px/s vertically) and twinkle: brightness pulses at
+# 1-2.5 Hz, each flash ~0.3 s. Dots are soft (Gaussian sigma ~1.35 px); near the left end some are
+# out of focus (bigger, dimmer). Brightness p10/p50/p90/p99 = 35/88/165/229.
+def make_twinklers(n, seed, xdist, fracdist):
     r = np.random.default_rng(seed)
-    return dict(n=n, k=r.integers(kmin, kmax + 1, n), phase=r.uniform(0, 1, n), id=np.arange(n) + seed * 10000)
+    p = dict(n=n)
+    p['x'] = xdist(r, n)
+    p['frac'] = fracdist(r, n)
+    p['vx'] = r.normal(0, 4, n)
+    p['vy'] = r.normal(0, 9, n)
+    # twinkle: integer cycles per loop so the video loops
+    p['k1'] = r.integers(22, 75, n)
+    p['k2'] = r.integers(3, 9, n)          # slow swell of each dot's strength
+    p['ph1'] = r.uniform(0, TAU, n)
+    p['ph2'] = r.uniform(0, TAU, n)
+    p['amp'] = np.clip(r.lognormal(np.log(84), 0.8, n), 18, 300)
+    p['gamma'] = np.where(r.uniform(0, 1, n) < 0.18, r.uniform(0.25, 0.6, n), r.uniform(0.9, 2.2, n))   # some glow steadily
+    return p
 
 
-STREAM = make_set(520, 26, 60, 11)   # the glittering stream at the ribbon's left end (0.7-1.5 s lives)
-EDGE = make_set(160, 14, 30, 12)     # sparse glints riding the ribbon's bright lower edge
-BOKEH = make_set(46, 10, 24, 13)     # out-of-focus discs near the left end
-DUST = make_set(110, 3, 6, 14)       # slow floating dust (7-13 s lives)
-SHEET = make_set(150, 12, 26, 15)    # sprinkle over the whole sheet, mostly its left half
-
-
-def life_state(ps, t):
-    life = T / ps['k']
-    u = t / life + ps['phase']
-    cyc = np.floor(u)
-    a = u - cyc
-    cyc = np.mod(cyc, ps['k'])
-    return a, cyc, life
-
-
-def disc_kernel(r):
-    k = int(np.ceil(r + 1.5))
-    yy_, xx_ = np.mgrid[-k:k + 1, -k:k + 1]
-    d = np.sqrt(xx_ ** 2 + yy_ ** 2)
-    ker = np.clip(r + 0.5 - d, 0, 1).astype(np.float32)
-    ker *= (0.75 + 0.25 * (d / max(r, 1)))          # slightly brighter rim, like a lens disc
-    return ker / ker.sum() * (np.pi * r * r) ** 0.35
-
-
-DISC_S, DISC_L = disc_kernel(3.0), disc_kernel(5.5)
+LEFT = make_twinklers(365, 21, lambda r, n: 310 * r.uniform(0, 1, n) ** 1.55 - 6,
+                      lambda r, n: np.clip(r.normal(0.0, 0.55, n), -1.4, 1.4))
+MIDP = make_twinklers(152, 22, lambda r, n: r.uniform(300, 900, n),
+                      lambda r, n: np.where(r.uniform(0, 1, n) < 0.85, r.uniform(-1.05, 1.05, n), r.uniform(-1.7, 1.7, n)))
+RIGHTP = make_twinklers(100, 23, lambda r, n: r.uniform(900, W + 10, n),
+                        lambda r, n: np.where(r.uniform(0, 1, n) < 0.85, r.uniform(-1.05, 1.05, n), r.uniform(-1.7, 1.7, n)))
+# depth: some of the left-end dots are close to the camera (out of focus)
+_r = np.random.default_rng(29)
+LEFT['wedge'] = True
+LEFT['depth'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.3 + 0.25 * np.exp(-np.clip(LEFT['x'], 0, None) / 120), np.where(_r.uniform(0, 1, LEFT['n']) < 0.35, 2, 1), 0)
+LEFT['amp'] = LEFT['amp'] * 0.66 * (1 + 1.2 * np.exp(-np.clip(LEFT['x'], 0, None) / 170) + 0.6 * np.exp(-((LEFT['x'] - 230) / 90) ** 2))
+MIDP['amp'] = MIDP['amp'] * 1.1
+RIGHTP['amp'] = RIGHTP['amp'] * 1.38
+DUST = make_twinklers(60, 24, lambda r, n: r.uniform(0, W, n), lambda r, n: r.uniform(-4.5, 4.5, n))
+DUST['k1'] = np.random.default_rng(25).integers(8, 30, DUST['n'])
+DUST['amp'] = DUST['amp'] * 0.45
 
 
 def splat(buf, px, py, val):
@@ -143,70 +140,46 @@ def splat(buf, px, py, val):
         np.add.at(buf, (yy[ok], xx[ok]), (val * wgt)[ok])
 
 
+def twinkle_pos(ps, t, c, lower):
+    p = TAU * t / T
+    # drift: a slow periodic wander around the anchor (keeps the loop)
+    px = ps['x'] + ps['vx'] * (T / TAU) * 0.25 * np.sin(p + ps['ph2'])
+    xi = np.clip(px, 0, W - 1).astype(int)
+    half = np.maximum(lower[xi] - c[xi], 30)
+    if ps.get('wedge'):
+        # left end: centred on the lower half of the sheet, a wedge ~150 px tall at the screen
+        # edge narrowing to the right
+        mid = 0.5 * (c[xi] + lower[xi])
+        spread = 75 * np.clip(1 - px / 420, 0, 1) + 24
+        py = mid + ps['frac'] * spread
+    else:
+        py = c[xi] + 12 + ps['frac'] * half
+    py = py + ps['vy'] * (T / TAU) * 0.12 * np.sin(2 * p + ps['ph1'])
+    pulse = np.maximum(0, np.sin(ps['k1'] * p + ps['ph1'])) ** ps['gamma']
+    swell = 0.55 + 0.45 * np.sin(ps['k2'] * p + ps['ph2'])
+    return px, py, ps['amp'] * pulse * swell
+
+
 def particles(t, c, lower):
-    sharp = np.zeros((H, W), np.float32)
-    discs_s = np.zeros((H, W), np.float32)
-    discs_l = np.zeros((H, W), np.float32)
-    soft = np.zeros((H, W), np.float32)
-
-    def on_ribbon(px, frac):
-        """y on the sheet at x: frac 0 = centre line, 1 = bright lower edge."""
-        xi = np.clip(px, 0, W - 1).astype(int)
-        return c[xi] + frac * (lower[xi] - c[xi])
-
-    # stream: born near the left edge, dense, flows right/up along the sheet, quick twinkle
-    a, cyc, life = life_state(STREAM, t)
-    i = STREAM['id']
-    x0 = -30 + 260 * hash01(i, cyc, 1) ** 2.6
-    speed = 70 + 90 * hash01(i, cyc, 2)
-    px = x0 + a * life * speed
-    frac = 0.45 + 0.75 * hash01(i, cyc, 3) ** 0.7 + 0.2 * (hash01(i, cyc, 4) - 0.5)
-    py = on_ribbon(px, frac) + (hash01(i, cyc, 5) - 0.5) * 45 * np.clip(1 - px / 500, 0.2, 1) - a * 10
-    env = np.sin(np.pi * a) ** 0.8
-    tw = 0.55 + 0.45 * np.sin(TAU * (6 + 10 * hash01(i, cyc, 6)) * a * life + TAU * hash01(i, cyc, 7))
-    val = (380 + 1400 * hash01(i, cyc, 8) ** 2) * env * tw * np.exp(-np.clip(px, 0, None) / 230)
-    splat(sharp, px, py, val)
-
-    # edge riders: sparse glints along the bright lower edge, whole width
-    a, cyc, life = life_state(EDGE, t)
-    i = EDGE['id']
-    px = W * hash01(i, cyc, 1) ** 1.3 + a * life * 40
-    py = on_ribbon(px, 0.85 + 0.3 * hash01(i, cyc, 2)) + (hash01(i, cyc, 3) - 0.5) * 18
-    val = (150 + 330 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 1.2
-    splat(sharp, px, py, val)
-
-    # sprinkle over the sheet surface (top to bottom), thinning to the right
-    a, cyc, life = life_state(SHEET, t)
-    i = SHEET['id']
-    px = 900 * hash01(i, cyc, 1) ** 1.6 + a * life * 25
-    py = on_ribbon(px, -1.1 + 2.2 * hash01(i, cyc, 2))
-    val = (110 + 300 * hash01(i, cyc, 4) ** 2) * np.sin(np.pi * a) ** 1.2 * np.exp(-px / 700)
-    splat(sharp, px, py, val)
-
-    # bokeh discs near the left end
-    a, cyc, life = life_state(BOKEH, t)
-    i = BOKEH['id']
-    px = -20 + 420 * hash01(i, cyc, 1) ** 1.6 + a * life * 30
-    py = on_ribbon(px, 0.6 + 0.7 * hash01(i, cyc, 2)) + (hash01(i, cyc, 3) - 0.5) * 90
-    val = (380 + 760 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 1.5
-    big = hash01(i, 0, 9) > 0.6
-    splat(discs_l, px[big], py[big], val[big])
-    splat(discs_s, px[~big], py[~big], val[~big])
-
-    # dust: tiny dim points and a few soft dots floating around the ribbon
-    a, cyc, life = life_state(DUST, t)
-    i = DUST['id']
-    px = W * hash01(i, cyc, 1) + a * life * (8 + 14 * hash01(i, cyc, 2))
-    py = on_ribbon(px, 0.0) + (hash01(i, cyc, 3) - 0.5) * 620 - a * life * 4
-    val = (60 + 160 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 2
-    softone = hash01(i, 0, 9) > 0.75
-    splat(sharp, px[~softone], py[~softone], val[~softone] * 0.8)
-    splat(soft, px[softone], py[softone], val[softone] * 1.6)
-
-    out = cv2.GaussianBlur(sharp, (0, 0), 0.9) + cv2.GaussianBlur(sharp, (0, 0), 2.4) * 0.55
-    out += cv2.filter2D(discs_s, -1, DISC_S) + cv2.filter2D(discs_l, -1, DISC_L)
-    out += cv2.GaussianBlur(soft, (0, 0), 2.2)
-    return out / 255.0   # in display units (added after tone mapping)
+    small = np.zeros((H, W), np.float32)
+    med = np.zeros((H, W), np.float32)
+    big = np.zeros((H, W), np.float32)
+    for ps in (LEFT, MIDP, RIGHTP):
+        px, py, val = twinkle_pos(ps, t, c, lower)
+        if 'depth' in ps:
+            d = ps['depth']
+            splat(small, px[d == 0], py[d == 0], val[d == 0])
+            splat(med, px[d == 1], py[d == 1], val[d == 1])
+            splat(big, px[d == 2], py[d == 2], val[d == 2] * 0.8)
+        else:
+            splat(small, px, py, val)
+    px, py, val = twinkle_pos(DUST, t, c, lower)
+    splat(small, px, py, val)
+    # a Gaussian splat peaks at val / (2 pi sigma^2): scale so 'amp' is the dot's peak brightness
+    out = cv2.GaussianBlur(small, (0, 0), 1.35) * (TAU * 1.35 ** 2)
+    out += cv2.GaussianBlur(med, (0, 0), 2.6) * (TAU * 2.6 ** 2) * 0.85
+    out += cv2.GaussianBlur(big, (0, 0), 5.0) * (TAU * 5.0 ** 2) * 0.5
+    return out / 255.0
 
 
 # ---------------- floor ----------------
