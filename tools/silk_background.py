@@ -15,9 +15,9 @@ xn = xs / W
 # ---------------- ribbon ----------------
 SHEETS = [
     # (strands, half-width px, bend, twist speed, twist freq, phase, brightness)
-    (420, 105.0, 40.0, 1, 0.42, 0.0, 0.42),
-    (300, 80.0, 30.0, -1, 0.58, 1.9, 0.34),
-    (220, 60.0, 22.0, 2, 0.33, 3.7, 0.28),
+    (420, 105.0, 40.0, 1, 0.24, 0.0, 0.42),
+    (300, 80.0, 30.0, -1, 0.32, 1.9, 0.34),
+    (220, 60.0, 22.0, 2, 0.19, 3.7, 0.28),
 ]
 STRAND_JITTER = [rng.normal(0, 1, n).astype(np.float32) for n, *_ in SHEETS]
 STRAND_PHASE = [rng.uniform(0, TAU, n).astype(np.float32) for n, *_ in SHEETS]
@@ -30,12 +30,15 @@ STRAND_LOOSE = [np.where(rng.uniform(0, 1, n) < 0.04, rng.uniform(4, 8, n), 0.8)
 
 def centerline(t):
     p = TAU * t / T
-    c = (H * 0.46
-         + 42 * np.sin(TAU * 0.34 * xn + p + 0.6)
-         + 12 * np.sin(TAU * 0.70 * xn - 2 * p + 2.1)
-         + 230 * (xn - 0.35) * np.sin(p + 1.3)         # tilt: rises right, then falls right
-         + 4 * np.sin(TAU * 1.2 * xn + 3 * p + 0.4))
+    c = (H * 0.45
+         + 115 * np.sin(TAU * 0.45 * xn + p + 0.6)      # big arches, like the reference
+         + 38 * np.sin(TAU * 0.90 * xn - 2 * p + 2.1)
+         + 120 * (xn - 0.4) * np.sin(p + 1.3)           # tilt: rises right, then falls right
+         + 6 * np.sin(TAU * 1.3 * xn + 3 * p + 0.4))
     return c.astype(np.float32)
+
+
+LOWER = [None]
 
 
 def ribbon(t):
@@ -44,29 +47,31 @@ def ribbon(t):
     p = TAU * t / T
     # brighter, thicker at the left end; fades a little to the right
     along = (1.45 - 0.75 * xn) * (0.75 + 0.25 * np.cos(TAU * xn * 0.7 - p))
-    widthscale = 1.6 - 1.15 * xn ** 0.7
+    widthscale = 1.5 - 0.8 * xn ** 0.7
     cols = np.arange(W)
     for si, (n, hw, bend, ts, tf, ph, bright) in enumerate(SHEETS):
         theta = (TAU * tf * xn + ts * p + ph
                  + 0.6 * np.sin(TAU * 0.4 * xn + 2 * p + ph))
         ct, st = np.cos(theta), np.sin(theta)
-        sheet_off = 16 * np.sin(TAU * 0.5 * xn + (si + 1) * p + ph) + (si - 1) * 6
+        sheet_off = 9 * np.sin(TAU * 0.5 * xn + (si + 1) * p + ph) + (si - 1) * 4
         v = np.linspace(-1, 1, n, dtype=np.float32)
         jit = STRAND_JITTER[si]
         sph = STRAND_PHASE[si]
         X = (hw * widthscale)[None, :] * v[:, None]                     # across the ribbon
         Z = bend * (v[:, None] ** 2 - 1 / 3) * widthscale[None, :]      # curved cross-section
         y = c[None, :] + sheet_off[None, :] + X * ct[None, :] - Z * st[None, :]
+        if si == 0:
+            LOWER[0] = np.percentile(y, 82, axis=0).astype(np.float32)   # the sheet's visible lower edge (ignores stray strands)
         # fine fibres: tiny per-strand ripples
         y += STRAND_LOOSE[si][:, None] * jit[:, None] * np.sin(TAU * 1.1 * xn[None, :] + sph[:, None] + p)
         # sheen: faces turned toward the viewer are a touch brighter
-        rim = 0.55 + 2.6 * np.abs(v[:, None]) ** 6     # dark inside the fold, bright silk edges
+        rim = 0.55 + 2.6 * np.abs(v[:, None]) ** 6 * np.where(v[:, None] > 0, 1.0, 0.4)   # bright lower edge, soft top
         nz = np.zeros((n, W), np.float32)
         amp = 0.0
         for f, phs, gx, sp, a in STREAKS[si]:
             nz += a * np.sin(TAU * f * (v[:, None] + 1) / 2 + phs + TAU * gx * xn[None, :] + sp * p)
             amp += a
-        streak = np.clip(0.5 + 0.5 * nz / (0.6 * amp), 0, 1) ** 1.3 * 1.7 + 0.18   # glossy satin bands, see-through gaps
+        streak = np.clip(0.5 + 0.5 * nz / (0.6 * amp), 0, 1) ** 1.1 * 1.35 + 0.35   # glossy satin bands, see-through gaps
         w = bright * along[None, :] * (0.45 + 0.55 * np.abs(ct)[None, :]) * rim * streak
         y0 = np.floor(y).astype(np.int32)
         f = (y - y0).astype(np.float32)
@@ -80,20 +85,53 @@ def ribbon(t):
     body = cv2.GaussianBlur(acc, (0, 0), 14.0)
     small = cv2.resize(acc, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
     halo = cv2.resize(cv2.GaussianBlur(small, (0, 0), 7.0), (W, H), interpolation=cv2.INTER_LINEAR) * 16
-    return 0.26 * fine + 0.10 * mid + 0.04 * body * (1.6 - xn)[None, :] + 0.008 * halo, c
+    return 0.22 * fine + 0.13 * mid + 0.06 * body * (1.6 - xn)[None, :] + 0.008 * halo, c, LOWER[0]
 
 
 # ---------------- particles ----------------
-def make_particles(n, life_div, k_positions):
-    return dict(
-        phase=rng.uniform(0, 1, n), life=T / life_div,
-        pos=rng.uniform(0, 1, (k_positions, n, 2)), k=k_positions,
-        size=rng.uniform(0.6, 1.6, n), bright=rng.uniform(0.3, 1.0, n),
-        tw=rng.uniform(0, TAU, n), twf=rng.integers(3, 9, n))
+# Every particle lives for T/k seconds (k an integer per particle) so the whole thing loops;
+# each life it is re-born at a new (hashed) spot.
+def hash01(*a):
+    acc = 0.0
+    for x, m in zip(a, (12.9898, 78.233, 37.719, 4.581)):
+        acc = acc + np.asarray(x, np.float64) * m
+    v = np.sin(acc) * 43758.5453
+    v = v - np.floor(v)
+    v = np.sin(v * 91.3458 + acc * 0.0137) * 24634.6345   # second round: no visible patterns
+    return v - np.floor(v)
 
 
-SPARK = make_particles(240, 6, 6)   # cluster on the left end of the ribbon
-DUST = make_particles(140, 4, 4)    # sparse dust everywhere
+def make_set(n, kmin, kmax, seed):
+    r = np.random.default_rng(seed)
+    return dict(n=n, k=r.integers(kmin, kmax + 1, n), phase=r.uniform(0, 1, n), id=np.arange(n) + seed * 10000)
+
+
+STREAM = make_set(520, 26, 60, 11)   # the glittering stream at the ribbon's left end (0.7-1.5 s lives)
+EDGE = make_set(160, 14, 30, 12)     # sparse glints riding the ribbon's bright lower edge
+BOKEH = make_set(46, 10, 24, 13)     # out-of-focus discs near the left end
+DUST = make_set(110, 3, 6, 14)       # slow floating dust (7-13 s lives)
+SHEET = make_set(150, 12, 26, 15)    # sprinkle over the whole sheet, mostly its left half
+
+
+def life_state(ps, t):
+    life = T / ps['k']
+    u = t / life + ps['phase']
+    cyc = np.floor(u)
+    a = u - cyc
+    cyc = np.mod(cyc, ps['k'])
+    return a, cyc, life
+
+
+def disc_kernel(r):
+    k = int(np.ceil(r + 1.5))
+    yy_, xx_ = np.mgrid[-k:k + 1, -k:k + 1]
+    d = np.sqrt(xx_ ** 2 + yy_ ** 2)
+    ker = np.clip(r + 0.5 - d, 0, 1).astype(np.float32)
+    ker *= (0.75 + 0.25 * (d / max(r, 1)))          # slightly brighter rim, like a lens disc
+    return ker / ker.sum() * (np.pi * r * r) ** 0.35
+
+
+DISC_S, DISC_L = disc_kernel(3.0), disc_kernel(5.5)
 
 
 def splat(buf, px, py, val):
@@ -105,35 +143,70 @@ def splat(buf, px, py, val):
         np.add.at(buf, (yy[ok], xx[ok]), (val * wgt)[ok])
 
 
-def particles(t, c):
-    buf = np.zeros((H, W), np.float32)
-    bigbuf = np.zeros((H, W), np.float32)
-    p = TAU * t / T
-    # sparkles: born near the left end inside the sheet, drift right and up a little, twinkle
-    s = SPARK
-    a = (t / s['life'] + s['phase']) % 1.0
-    cyc = np.floor(t / s['life'] + s['phase']).astype(int) % s['k']
-    base = s['pos'][cyc, np.arange(len(a))]
-    px = (base[:, 0] ** 4.0) * 520 + a * 90 - 25
-    pxc = np.clip(px, 0, W - 1).astype(int)
-    py = c[pxc] + 50 + (base[:, 1] - 0.5) * 120 * (1.2 - px / 900) - a * 15
-    env = np.sin(np.pi * a) ** 1.5
-    tw = 0.55 + 0.45 * np.sin(s['twf'] * p + s['tw'])
-    val = 52.0 * s['bright'] * env * tw * (1.25 - np.clip(px / 450, 0, 1))
-    big = (s['size'] > 1.1) & (px < 260)                     # some sparkles are soft round glints
-    splat(buf, px[~big], py[~big], val[~big])
-    splat(bigbuf, px[big], py[big], val[big] * 2.4)
-    # dust: anywhere above the floor, slow drift, gentle fade
-    d = DUST
-    a = (t / d['life'] + d['phase']) % 1.0
-    cyc = np.floor(t / d['life'] + d['phase']).astype(int) % d['k']
-    base = d['pos'][cyc, np.arange(len(a))]
-    px = base[:, 0] * W + a * 60
-    py = 120 + base[:, 1] * 760 - a * 40
-    val = 14.0 * d['bright'] * np.sin(np.pi * a) ** 2 * (0.6 + 0.4 * np.sin(d['twf'] * p + d['tw']))
-    splat(buf, px, py, val)
-    return (cv2.GaussianBlur(buf, (0, 0), 1.1) * 1.1 + cv2.GaussianBlur(buf, (0, 0), 3.0) * 0.5 +
-            cv2.GaussianBlur(bigbuf, (0, 0), 2.6) * 0.9 + cv2.GaussianBlur(bigbuf, (0, 0), 6.0) * 0.4)
+def particles(t, c, lower):
+    sharp = np.zeros((H, W), np.float32)
+    discs_s = np.zeros((H, W), np.float32)
+    discs_l = np.zeros((H, W), np.float32)
+    soft = np.zeros((H, W), np.float32)
+
+    def on_ribbon(px, frac):
+        """y on the sheet at x: frac 0 = centre line, 1 = bright lower edge."""
+        xi = np.clip(px, 0, W - 1).astype(int)
+        return c[xi] + frac * (lower[xi] - c[xi])
+
+    # stream: born near the left edge, dense, flows right/up along the sheet, quick twinkle
+    a, cyc, life = life_state(STREAM, t)
+    i = STREAM['id']
+    x0 = -30 + 260 * hash01(i, cyc, 1) ** 2.6
+    speed = 70 + 90 * hash01(i, cyc, 2)
+    px = x0 + a * life * speed
+    frac = 0.45 + 0.75 * hash01(i, cyc, 3) ** 0.7 + 0.2 * (hash01(i, cyc, 4) - 0.5)
+    py = on_ribbon(px, frac) + (hash01(i, cyc, 5) - 0.5) * 45 * np.clip(1 - px / 500, 0.2, 1) - a * 10
+    env = np.sin(np.pi * a) ** 0.8
+    tw = 0.55 + 0.45 * np.sin(TAU * (6 + 10 * hash01(i, cyc, 6)) * a * life + TAU * hash01(i, cyc, 7))
+    val = (380 + 1400 * hash01(i, cyc, 8) ** 2) * env * tw * np.exp(-np.clip(px, 0, None) / 230)
+    splat(sharp, px, py, val)
+
+    # edge riders: sparse glints along the bright lower edge, whole width
+    a, cyc, life = life_state(EDGE, t)
+    i = EDGE['id']
+    px = W * hash01(i, cyc, 1) ** 1.3 + a * life * 40
+    py = on_ribbon(px, 0.85 + 0.3 * hash01(i, cyc, 2)) + (hash01(i, cyc, 3) - 0.5) * 18
+    val = (150 + 330 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 1.2
+    splat(sharp, px, py, val)
+
+    # sprinkle over the sheet surface (top to bottom), thinning to the right
+    a, cyc, life = life_state(SHEET, t)
+    i = SHEET['id']
+    px = 900 * hash01(i, cyc, 1) ** 1.6 + a * life * 25
+    py = on_ribbon(px, -1.1 + 2.2 * hash01(i, cyc, 2))
+    val = (110 + 300 * hash01(i, cyc, 4) ** 2) * np.sin(np.pi * a) ** 1.2 * np.exp(-px / 700)
+    splat(sharp, px, py, val)
+
+    # bokeh discs near the left end
+    a, cyc, life = life_state(BOKEH, t)
+    i = BOKEH['id']
+    px = -20 + 420 * hash01(i, cyc, 1) ** 1.6 + a * life * 30
+    py = on_ribbon(px, 0.6 + 0.7 * hash01(i, cyc, 2)) + (hash01(i, cyc, 3) - 0.5) * 90
+    val = (380 + 760 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 1.5
+    big = hash01(i, 0, 9) > 0.6
+    splat(discs_l, px[big], py[big], val[big])
+    splat(discs_s, px[~big], py[~big], val[~big])
+
+    # dust: tiny dim points and a few soft dots floating around the ribbon
+    a, cyc, life = life_state(DUST, t)
+    i = DUST['id']
+    px = W * hash01(i, cyc, 1) + a * life * (8 + 14 * hash01(i, cyc, 2))
+    py = on_ribbon(px, 0.0) + (hash01(i, cyc, 3) - 0.5) * 620 - a * life * 4
+    val = (60 + 160 * hash01(i, cyc, 4)) * np.sin(np.pi * a) ** 2
+    softone = hash01(i, 0, 9) > 0.75
+    splat(sharp, px[~softone], py[~softone], val[~softone] * 0.8)
+    splat(soft, px[softone], py[softone], val[softone] * 1.6)
+
+    out = cv2.GaussianBlur(sharp, (0, 0), 0.9) + cv2.GaussianBlur(sharp, (0, 0), 2.4) * 0.55
+    out += cv2.filter2D(discs_s, -1, DISC_S) + cv2.filter2D(discs_l, -1, DISC_L)
+    out += cv2.GaussianBlur(soft, (0, 0), 2.2)
+    return out / 255.0   # in display units (added after tone mapping)
 
 
 # ---------------- floor ----------------
@@ -146,11 +219,13 @@ FLOOR = (np.clip((yy - 0.66) / 0.34, 0, 1) ** 1.5 * 24.0 * (1.0 - 0.25 * np.abs(
 
 def frame(i):
     t = i / FPS
-    rib, c = ribbon(t)
+    rib, c, lower = ribbon(t)
     # soft light pooled in the sheet at its left end
-    glow = 2.6 * np.exp(-(xs[None, :] / 190.0) ** 2 - ((np.arange(H)[:, None] - c[0] - 50) / 65.0) ** 2) * MOTTLE
-    val = rib + glow.astype(np.float32) + particles(t, c)
+    glow = 1.5 * np.exp(-(xs[None, :] / 170.0) ** 2 - ((np.arange(H)[:, None] - lower[0] + 30) / 60.0) ** 2) * MOTTLE
+    val = rib + glow.astype(np.float32)
     img = 255 * (1 - np.exp(-val * GAIN))
+    pts = particles(t, c, lower) * 255
+    img = img + pts * (1 - img / 300)            # glints sit on top of the sheet (screen-like)
     img = img + FLOOR
     img += np.random.default_rng(i).uniform(-0.6, 0.6, (H, W)).astype(np.float32)  # dither (no banding)
     g = np.clip(img, 0, 255)
