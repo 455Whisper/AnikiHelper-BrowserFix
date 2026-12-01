@@ -52,6 +52,12 @@ namespace AnikiHelper.Services.Spotify
 
         /// <summary>Playlist owner / album artists, shown under the big cover.</summary>
         public string Owner { get; set; }
+
+        /// <summary>Artist rows (X opens the artist page).</summary>
+        public bool IsArtist { get; set; }
+
+        /// <summary>Song rows: the (first) artist, for "Go to artist".</summary>
+        public string ArtistUri { get; set; }
     }
 
     /// <summary>
@@ -180,6 +186,7 @@ namespace AnikiHelper.Services.Spotify
         private Border rowMenu;
         private Button menuQueueButton;
         private Button menuLikeButton;
+        private Button menuArtistButton;
         private SpotifyListItem menuItem;
         private IInputElement menuReturnFocus;
         private Border toast;
@@ -1581,6 +1588,8 @@ namespace AnikiHelper.Services.Spotify
             menuLikeButton = (Button)root.FindName("MenuLikeBtn");
             menuQueueButton.Click += async (s, e) => await MenuAddToQueueAsync();
             menuLikeButton.Click += async (s, e) => await MenuAddToLikedAsync();
+            menuArtistButton = (Button)root.FindName("MenuArtistBtn");
+            menuArtistButton.Click += (s, e) => MenuGoToArtist();
             rowMenuLayer.MouseLeftButtonDown += (s, e) =>
             {
                 if (ReferenceEquals(e.OriginalSource, rowMenuLayer))
@@ -1696,7 +1705,10 @@ namespace AnikiHelper.Services.Spotify
 
             pollTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
             pollTimer.Tick += async (s, e) => await RefreshPlayerAsync();
-            progressTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(200) };
+            // Once a second, in whole pixels: the panel is a transparent window that Windows
+            // copies whole on every change; 5 sub-pixel updates a second stole frames from the
+            // visualizer underneath.
+            progressTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1000) };
             progressTimer.Tick += (s, e) => UpdateProgressBar();
             toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             toastTimer.Tick += (s, e) =>
@@ -2087,6 +2099,7 @@ namespace AnikiHelper.Services.Spotify
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
                         TrackUri = uri,
                         AlbumUri = (string)track["album"]?["uri"],
+                        ArtistUri = (string)artists?.FirstOrDefault()?["uri"],
                         Play = new RelayCommand(async () => await PlayUrisAsync(uri))
                     });
                 }
@@ -2100,6 +2113,7 @@ namespace AnikiHelper.Services.Spotify
                         Subtitle = "Artist",
                         ImageUrl = PickImage(artist["images"] as JArray, 64),
                         ContextUri = uri,
+                        IsArtist = true,
                         Play = new RelayCommand(async () => await PlayContextAsync(uri, null))
                     });
                 }
@@ -2771,7 +2785,11 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var fraction = durationMs > 0 ? Math.Max(0, Math.Min(1, current / durationMs)) : 0;
-            progressFill.Width = progressTrack.ActualWidth * fraction;
+            var width = Math.Round(progressTrack.ActualWidth * fraction);
+            if (Math.Abs(progressFill.Width - width) >= 1 || double.IsNaN(progressFill.Width))
+            {
+                progressFill.Width = width;
+            }
         }
 
         // ======================= actions =======================
@@ -3145,6 +3163,7 @@ namespace AnikiHelper.Services.Spotify
                     recentItems.Add(new SpotifyListItem
                     {
                         AlbumUri = (string)track["album"]?["uri"],
+                        ArtistUri = (string)artists?.FirstOrDefault()?["uri"],
                         Title = trackName,
                         Subtitle = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : string.Empty,
                         ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
@@ -3534,6 +3553,62 @@ namespace AnikiHelper.Services.Spotify
             }
         }
 
+        /// <summary>Row menu: open the song's artist page (B comes back to the song).</summary>
+        private void MenuGoToArtist()
+        {
+            var item = menuItem;
+            var row = menuReturnFocus as FrameworkElement;
+            CloseRowMenu(false);
+            if (item == null || string.IsNullOrEmpty(item.ArtistUri))
+            {
+                ShowToast("No artist to open for that song.");
+                if (row != null)
+                {
+                    FocusLater(row);
+                }
+
+                return;
+            }
+
+            var target = new SpotifyListItem
+            {
+                Title = item.Subtitle?.Split(',')[0].Replace("Song • ", string.Empty).Trim() ?? "Artist",
+                ContextUri = item.ArtistUri,
+                IsArtist = true,
+                Play = new RelayCommand(async () => await PlayContextAsync(item.ArtistUri, null))
+            };
+
+            if (IsPlaylistViewOpen && openedItem != null)
+            {
+                if (target.ContextUri == openedItem.ContextUri)
+                {
+                    if (row != null)
+                    {
+                        FocusLater(row);
+                    }
+
+                    return;
+                }
+
+                parentItem = openedItem;
+                parentFocusIndex = playlistTracks.IndexOf(item);
+            }
+            else
+            {
+                parentItem = null;
+                playlistReturnFocus = row;
+                playlistReturnOffset = listScroll.VerticalOffset;
+                if (IsQueueViewOpen)
+                {
+                    HideQueueView();
+                    playlistReturnFocus = queueButton;
+                    playlistReturnOffset = 0;
+                }
+            }
+
+            var t = OpenPlaylistAsync(target);
+        }
+
         private async Task MenuAddToQueueAsync()
         {
             var item = menuItem;
@@ -3674,7 +3749,7 @@ namespace AnikiHelper.Services.Spotify
             }
 
             SpotifyListItem target = null;
-            if (!string.IsNullOrEmpty(item.ContextUri) && (item.IsLiked || item.IsAlbum || !string.IsNullOrEmpty(item.PlaylistId)))
+            if (!string.IsNullOrEmpty(item.ContextUri) && (item.IsLiked || item.IsAlbum || item.IsArtist || !string.IsNullOrEmpty(item.PlaylistId)))
             {
                 target = item;
             }
@@ -3804,6 +3879,14 @@ namespace AnikiHelper.Services.Spotify
             playlistView.Visibility = Visibility.Visible;
             listScroll.ScrollToVerticalOffset(0);
 
+            if (playlist.IsArtist)
+            {
+                playlistCoverGlyph.Text = "\uE77B";
+                SetHeaderCover(playlist.ImageUrl);
+                await LoadArtistAsync(playlist, version, focusIndex);
+                return;
+            }
+
             var albumId = playlist.IsAlbum ? playlist.ContextUri.Substring("spotify:album:".Length) : null;
             string albumCover = null;
             if (playlist.IsAlbum || (playlist.NeedsDetails && !string.IsNullOrEmpty(playlist.PlaylistId)) || !playlist.IsLiked)
@@ -3916,6 +3999,7 @@ namespace AnikiHelper.Services.Spotify
                         playlistTracks.Add(new SpotifyListItem
                         {
                             AlbumUri = (string)track["album"]?["uri"] ?? (playlist.IsAlbum ? playlist.ContextUri : null),
+                            ArtistUri = (string)artists?.FirstOrDefault()?["uri"],
                             Title = name,
                             Subtitle = subtitle,
                             ImageUrl = rowImage,
@@ -3957,6 +4041,157 @@ namespace AnikiHelper.Services.Spotify
                 if (version == playlistLoadVersion && IsPlaylistViewOpen)
                 {
                     playlistStatus.Text = "Couldn't load this playlist.";
+                    playlistStatus.Visibility = Visibility.Visible;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Artist page: big picture + name, their top songs (A plays from that song on), then
+        /// albums and singles (A plays, X opens the album, B comes back here).
+        /// </summary>
+        private async Task LoadArtistAsync(SpotifyListItem artist, int version, int focusIndex)
+        {
+            const string prefix = "spotify:artist:";
+            var artistId = artist.ContextUri.StartsWith(prefix, StringComparison.Ordinal)
+                ? artist.ContextUri.Substring(prefix.Length)
+                : artist.ContextUri;
+            Func<bool> stale = () => version != playlistLoadVersion || !IsPlaylistViewOpen;
+            try
+            {
+                var details = await api.SendAsync(HttpMethod.Get, "/artists/" + artistId);
+                if (stale())
+                {
+                    return;
+                }
+
+                if (details.Ok)
+                {
+                    artist.Title = (string)details.Body?["name"] ?? artist.Title;
+                    artist.ImageUrl = PickImage(details.Body?["images"] as JArray, 64) ?? artist.ImageUrl;
+                    playlistTitle.Text = artist.Title;
+                    SetHeaderCover(PickImage(details.Body?["images"] as JArray, 600) ?? artist.ImageUrl);
+                }
+
+                playlistAuthor.Text = "Artist";
+                playlistAuthor.Visibility = Visibility.Visible;
+
+                // Top songs (falls back to a search by the artist's name if Spotify refuses).
+                var top = await api.SendAsync(HttpMethod.Get, "/artists/" + artistId + "/top-tracks?market=from_token");
+                if (stale())
+                {
+                    return;
+                }
+
+                var songs = (top.Ok ? top.Body?["tracks"] as JArray : null) ?? new JArray();
+                if (songs.Count == 0 && !string.IsNullOrEmpty(artist.Title))
+                {
+                    var found = await api.SendAsync(HttpMethod.Get, "/search?type=track&limit=10&q=" +
+                                                                    Uri.EscapeDataString("artist:\"" + artist.Title + "\""));
+                    if (stale())
+                    {
+                        return;
+                    }
+
+                    songs = (found.Body?["tracks"]?["items"] as JArray) ?? new JArray();
+                }
+
+                var songUris = songs.Select(t => (string)t["uri"]).Where(u => !string.IsNullOrEmpty(u)).ToList();
+                foreach (var track in songs)
+                {
+                    var uri = (string)track["uri"];
+                    if (string.IsNullOrEmpty(uri))
+                    {
+                        continue;
+                    }
+
+                    var artists = track["artists"] as JArray;
+                    var from = songUris.IndexOf(uri);
+                    playlistTracks.Add(new SpotifyListItem
+                    {
+                        Title = (string)track["name"],
+                        Subtitle = artists != null ? string.Join(", ", artists.Select(a => (string)a["name"])) : artist.Title,
+                        ImageUrl = PickImage(track["album"]?["images"] as JArray, 64),
+                        TrackUri = uri,
+                        AlbumUri = (string)track["album"]?["uri"],
+                        ArtistUri = artist.ContextUri,
+                        // Artist contexts can't start at a chosen song: play the top songs from here on.
+                        Play = new RelayCommand(async () => await PlayUrisAsync(songUris.Skip(Math.Max(0, from)).ToArray()))
+                    });
+                }
+
+                var songCount = playlistTracks.Count;
+                if (songCount > 0)
+                {
+                    FocusTrackSoon(focusIndex < playlistTracks.Count ? focusIndex : 0);
+                }
+
+                // Albums and singles, newest first.
+                var albumCount = 0;
+                var next = "/artists/" + artistId + "/albums?include_groups=album,single&limit=50";
+                var pages = 0;
+                while (!string.IsNullOrEmpty(next) && pages < 4)
+                {
+                    pages++;
+                    var page = await api.SendAsync(HttpMethod.Get, next);
+                    if (stale())
+                    {
+                        return;
+                    }
+
+                    if (!page.Ok)
+                    {
+                        break;
+                    }
+
+                    foreach (var album in (page.Body?["items"] as JArray) ?? new JArray())
+                    {
+                        var uri = (string)album["uri"];
+                        if (string.IsNullOrEmpty(uri))
+                        {
+                            continue;
+                        }
+
+                        var kind = string.Equals((string)album["album_type"], "single", StringComparison.OrdinalIgnoreCase) ? "Single" : "Album";
+                        var year = ((string)album["release_date"] ?? string.Empty).Split('-')[0];
+                        var albumArtists = album["artists"] as JArray;
+                        playlistTracks.Add(new SpotifyListItem
+                        {
+                            Title = (string)album["name"],
+                            Subtitle = kind + (year.Length > 0 ? "  •  " + year : string.Empty),
+                            ImageUrl = PickImage(album["images"] as JArray, 64),
+                            ContextUri = uri,
+                            IsAlbum = true,
+                            Owner = albumArtists != null ? string.Join(", ", albumArtists.Select(a => (string)a["name"])) : artist.Title,
+                            Play = new RelayCommand(async () => await PlayContextAsync(uri, null))
+                        });
+                        albumCount++;
+                    }
+
+                    next = RelativeApiPath((string)page.Body?["next"]);
+                }
+
+                if (songCount == 0 && albumCount > 0)
+                {
+                    FocusTrackSoon(focusIndex < playlistTracks.Count ? focusIndex : 0);
+                }
+
+                playlistSubtitle.Text = (songCount > 0 ? songCount + " top songs" : string.Empty) +
+                                        (songCount > 0 && albumCount > 0 ? "  •  " : string.Empty) +
+                                        (albumCount > 0 ? albumCount + (albumCount == 1 ? " release" : " releases") : string.Empty) +
+                                        "  •  B to go back";
+                if (playlistTracks.Count == 0)
+                {
+                    playlistStatus.Text = "Couldn't load this artist.";
+                    playlistStatus.Visibility = Visibility.Visible;
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Spotify] Failed to load the artist page.");
+                if (!stale())
+                {
+                    playlistStatus.Text = "Couldn't load this artist.";
                     playlistStatus.Visibility = Visibility.Visible;
                 }
             }
@@ -4826,6 +5061,13 @@ namespace AnikiHelper.Services.Spotify
               <TextBlock Text='&#xEB52;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
                          Foreground='#1DB954' VerticalAlignment='Center'/>
               <TextBlock Text='Add to Liked Songs' FontSize='22' Foreground='#FFFFFF' Margin='14,0,0,0' VerticalAlignment='Center'/>
+            </StackPanel>
+          </Button>
+          <Button x:Name='MenuArtistBtn' Style='{StaticResource RowBtn}' Margin='0,4,0,0'>
+            <StackPanel Orientation='Horizontal'>
+              <TextBlock Text='&#xE77B;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22'
+                         Foreground='#FFFFFF' VerticalAlignment='Center'/>
+              <TextBlock Text='Go to artist' FontSize='22' Foreground='#FFFFFF' Margin='14,0,0,0' VerticalAlignment='Center'/>
             </StackPanel>
           </Button>
         </StackPanel>

@@ -88,7 +88,50 @@ namespace AnikiHelper.Services.Spotify
         /// <summary>When true the card stays up until <see cref="Hide"/> is called.</summary>
         public bool Pinned { get; set; }
 
-        public bool IsVisible => window != null && window.IsVisible;
+        public bool IsVisible => card != null && SurfaceVisible;
+
+        /// <summary>
+        /// Draw the card inside this panel (of an existing full-screen window) instead of in its
+        /// own transparent window. A transparent window has to be copied whole by Windows on
+        /// every change, which at animation rates stole frames from the visualizer.
+        /// Set before the first <see cref="Show"/>.
+        /// </summary>
+        public Panel EmbedHost { get; set; }
+
+        private bool embedded;
+
+        private bool SurfaceVisible => embedded
+            ? card != null && card.Visibility == Visibility.Visible
+            : window != null && window.IsVisible;
+
+        private void ShowSurface()
+        {
+            if (embedded)
+            {
+                card.Visibility = Visibility.Visible;
+                return;
+            }
+
+            if (OwnerWindow != null && window.Owner != OwnerWindow)
+            {
+                try { window.Owner = OwnerWindow; } catch { }
+            }
+
+            window.Show();
+            MakeClickThrough();
+        }
+
+        private void HideSurface()
+        {
+            if (embedded)
+            {
+                card.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                window.Hide();
+            }
+        }
 
         /// <summary>Window the card stays above (the visualizer), if any.</summary>
         public Window OwnerWindow { get; set; }
@@ -118,7 +161,7 @@ namespace AnikiHelper.Services.Spotify
             // Same song already on the card (shown instantly from Windows, now confirmed by
             // Spotify): keep the current cover until the new one has finished loading, so the
             // card doesn't blank for a moment and flicker.
-            var sameSong = window.IsVisible && card.Opacity > 0.5 && art.Source != null &&
+            var sameSong = SurfaceVisible && card.Opacity > 0.5 && art.Source != null &&
                            string.Equals(shownTitle, title ?? string.Empty, StringComparison.OrdinalIgnoreCase);
             shownTitle = title ?? string.Empty;
             var image = Load(imageUrl, 300);
@@ -135,7 +178,7 @@ namespace AnikiHelper.Services.Spotify
                 if (image == null)
                 {
                     backgroundArt.Source = AnikiSpotifyPanelService.GetDefaultBackground();
-                    waveBar.SetAccent(CoverColors.Fallback, window.IsVisible);
+                    waveBar.SetAccent(CoverColors.Fallback, SurfaceVisible);
                 }
                 else
                 {
@@ -146,16 +189,10 @@ namespace AnikiHelper.Services.Spotify
             Position();
             UpdateProgress();
 
-            var wasVisible = window.IsVisible && card.Opacity > 0.5;
-            if (!window.IsVisible && OwnerWindow != null && window.Owner != OwnerWindow)
+            var wasVisible = SurfaceVisible && card.Opacity > 0.5;
+            if (!SurfaceVisible)
             {
-                try { window.Owner = OwnerWindow; } catch { }
-            }
-
-            if (!window.IsVisible)
-            {
-                window.Show();
-                MakeClickThrough();
+                ShowSurface();
             }
 
             if (!wasVisible)
@@ -226,7 +263,7 @@ namespace AnikiHelper.Services.Spotify
 
         public void Hide()
         {
-            if (window == null || !window.IsVisible)
+            if (card == null || !SurfaceVisible)
             {
                 return;
             }
@@ -239,7 +276,7 @@ namespace AnikiHelper.Services.Spotify
                 {
                     progressTimer.Stop();
                     StopWave();
-                    window.Hide();
+                    HideSurface();
                 }
             };
             card.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -252,18 +289,18 @@ namespace AnikiHelper.Services.Spotify
         /// <summary>Keep a visible card up: restarts its auto-hide countdown.</summary>
         public void Hold()
         {
-            if (window != null && window.IsVisible && hideTimer != null)
+            if (card != null && SurfaceVisible && hideTimer != null)
             {
                 hideTimer.Stop();
                 hideTimer.Start();
             }
         }
 
-        public bool IsShowing => window != null && window.IsVisible && card != null && card.Opacity > 0.5;
+        public bool IsShowing => card != null && SurfaceVisible && card.Opacity > 0.5;
 
         public void HideImmediately()
         {
-            if (window == null)
+            if (card == null)
             {
                 return;
             }
@@ -273,12 +310,12 @@ namespace AnikiHelper.Services.Spotify
             StopWave();
             card.BeginAnimation(UIElement.OpacityProperty, null);
             card.Opacity = 0;
-            window.Hide();
+            HideSurface();
         }
 
         private void EnsureWindow()
         {
-            if (window != null)
+            if (card != null)
             {
                 return;
             }
@@ -303,6 +340,20 @@ namespace AnikiHelper.Services.Spotify
             var clipHost = (FrameworkElement)card.FindName("ClipHost");
             clipHost.Clip = new RectangleGeometry(new Rect(0, 0, CardWidth, CardHeight), 18, 18);
 
+            if (EmbedHost != null)
+            {
+                embedded = true;
+                card.IsHitTestVisible = false;
+                card.Visibility = Visibility.Collapsed;
+                card.HorizontalAlignment = FromLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                card.VerticalAlignment = corner == ToastCorner.BottomLeft ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+                card.Margin = new Thickness(24);
+                Panel.SetZIndex(card, 1000);
+                Grid.SetRowSpan(card, 99);
+                Grid.SetColumnSpan(card, 99);
+                EmbedHost.Children.Add(card);
+            }
+            else
             window = new Window
             {
                 WindowStyle = WindowStyle.None,
@@ -368,6 +419,11 @@ namespace AnikiHelper.Services.Spotify
 
         private void Position()
         {
+            if (embedded)
+            {
+                return;
+            }
+
             double left = 0, top = 0, width = SystemParameters.PrimaryScreenWidth, height = SystemParameters.PrimaryScreenHeight;
             try
             {
@@ -662,9 +718,22 @@ namespace AnikiHelper.Services.Spotify
         <ColumnDefinition Width='Auto'/>
         <ColumnDefinition Width='*'/>
       </Grid.ColumnDefinitions>
-      <Border Width='96' Height='96' CornerRadius='8' Background='#33000000' ClipToBounds='True' VerticalAlignment='Top'>
-        <Image x:Name='Art' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
-      </Border>
+      <Grid Width='96' Height='96' VerticalAlignment='Top'>
+        <Border CornerRadius='8' Background='#FF000000' Margin='2,4,2,0'>
+          <Border.Effect>
+            <DropShadowEffect BlurRadius='18' ShadowDepth='4' Direction='270' Opacity='0.7' RenderingBias='Performance'/>
+          </Border.Effect>
+          <Border.CacheMode>
+            <BitmapCache/>
+          </Border.CacheMode>
+        </Border>
+        <Border CornerRadius='8' Background='#33000000'>
+          <Border.Clip>
+            <RectangleGeometry Rect='0,0,96,96' RadiusX='8' RadiusY='8'/>
+          </Border.Clip>
+          <Image x:Name='Art' Stretch='UniformToFill' RenderOptions.BitmapScalingMode='HighQuality'/>
+        </Border>
+      </Grid>
       <Grid Grid.Column='1' Margin='18,0,0,0'>
         <StackPanel Orientation='Horizontal' HorizontalAlignment='Right' VerticalAlignment='Top'>
           <Image x:Name='BrandLogo' Width='20' Height='20' Margin='0,0,4,0' VerticalAlignment='Center'

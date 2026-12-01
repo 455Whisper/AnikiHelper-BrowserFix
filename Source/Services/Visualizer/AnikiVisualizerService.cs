@@ -404,8 +404,9 @@ namespace AnikiHelper.Services.Visualizer
 
             // Spotify panel open over the visualizer: still every frame (line drawing now runs on
             // all cores, leaving the UI thread room for the panel), just at a lower resolution.
-            var shared = spotify.IsOpen;
-            VisualEffect.Busy = shared;
+            // Full resolution even with the Spotify panel open: the panel no longer redraws
+            // several times a second, so it doesn't need the visualizer to give up detail.
+            VisualEffect.Busy = false;
 
             analyzer.Sample(audio, delta);
             surface.Time = now;
@@ -442,6 +443,7 @@ namespace AnikiHelper.Services.Visualizer
         private FrameworkElement infoPanel;
         private string lastTrackUri;
         private SpotifyNowPlayingToast songToast;
+        private FrameworkElement songToastHost;
         private bool rightTriggerDown;
 
         /// <summary>LT / RT: switch the current effect's look, if it has more than one.</summary>
@@ -556,9 +558,17 @@ namespace AnikiHelper.Services.Visualizer
         {
             try
             {
-                if (songToast == null)
+                // Drawn inside the visualizer's own window (not a separate transparent one), so
+                // the card's animation doesn't cost the visualizer frames.
+                if (songToast == null || !ReferenceEquals(songToastHost, root))
                 {
-                    songToast = new SpotifyNowPlayingToast(spotify.LogoPath, ToastCorner.BottomLeft) { AutoHideSeconds = 5 };
+                    songToast?.HideImmediately();
+                    songToast = new SpotifyNowPlayingToast(spotify.LogoPath, ToastCorner.BottomLeft)
+                    {
+                        AutoHideSeconds = 5,
+                        EmbedHost = root as Panel
+                    };
+                    songToastHost = root;
                 }
 
                 // Turned on with Y: stays up until Y turns it off. Otherwise (song change) it
