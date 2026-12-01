@@ -4,6 +4,17 @@ import numpy as np, cv2, sys
 
 W, H = 1920, 1080
 GAIN = 0.185
+GLOSS_VAR = 0.2
+RIM = 0.8
+FINE_SIGMA = 1.9
+RIPPLE = 0.18
+FILL = 0.35
+LIFE_KMIN, LIFE_KMAX = 34, 86     # lives of 0.45-1.2 s
+SHIM_KMIN, SHIM_KMAX = 56, 130    # shimmer 1.4-3.25 Hz
+SHIM_DMIN, SHIM_DMAX = 0.22, 0.48
+FADE = 0.22
+import os as _os0
+PARTICLES = _os0.environ.get('SILK_NOPART') is None
 CROSS_T = 1.2
 CROSS_K = 0.95
 import os as _os
@@ -21,9 +32,11 @@ xn = xs / W
 # ---------------- ribbon ----------------
 SHEETS = [
     # (strands, half-width px, bend, twist speed, twist freq, phase, brightness)
-    (420, 105.0, 40.0, 1, 0.24, 0.0, 0.42),
-    (300, 80.0, 30.0, -1, 0.32, 1.9, 0.34),
-    (220, 60.0, 22.0, 2, 0.19, 3.7, 0.28),
+    # one wide, dim film with a curled cross-section (its folds give the crisp lines) ...
+    (1400, 160.0, 80.0, 1, 0.22, 0.0, 0.42 * 420 / 1400 * 1.25),
+    # ... a slimmer film riding near its lower edge, and a faint third
+    (600, 62.0, 26.0, 1, 0.22, 0.7, 0.34 * 300 / 600 * 0.8),
+    (300, 45.0, 18.0, 1, 0.22, 1.4, 0.28 * 220 / 300 * 0.45),
 ]
 STRAND_JITTER = [rng.normal(0, 1, n).astype(np.float32) for n, *_ in SHEETS]
 STRAND_PHASE = [rng.uniform(0, TAU, n).astype(np.float32) for n, *_ in SHEETS]
@@ -45,6 +58,7 @@ def centerline(t):
 
 
 LOWER = [None]
+FILM = [None]
 
 
 def ribbon(t):
@@ -59,26 +73,29 @@ def ribbon(t):
         theta = (TAU * tf * xn + ts * p + ph
                  + 0.6 * np.sin(TAU * 0.4 * xn + 2 * p + ph))
         ct, st = np.cos(theta), np.sin(theta)
-        sheet_off = 9 * np.sin(TAU * 0.5 * xn + (si + 1) * p + ph) + (si - 1) * 4
+        sheet_off = 9 * np.sin(TAU * 0.5 * xn + (si + 1) * p + ph) + (0 if si == 0 else 0.45 * 160 * widthscale)
         v = np.linspace(-1, 1, n, dtype=np.float32)
         jit = STRAND_JITTER[si]
         sph = STRAND_PHASE[si]
         X = (hw * widthscale)[None, :] * v[:, None]                     # across the ribbon
         Z = bend * (v[:, None] ** 2 - 1 / 3) * widthscale[None, :]      # curved cross-section
+        # gentle ripples across the film: extra soft folds like the reference
+        Z = Z + RIPPLE * bend * widthscale[None, :] * np.sin(TAU * 1.3 * v[:, None] + TAU * 0.35 * xn[None, :] + (si + 1) * p + ph)
         y = c[None, :] + sheet_off[None, :] + X * ct[None, :] - Z * st[None, :]
         if si == 0:
             LOWER[0] = np.percentile(y, 82, axis=0).astype(np.float32)   # the sheet's visible lower edge (ignores stray strands)
+            FILM[0] = (np.percentile(y, 2, axis=0).astype(np.float32), np.percentile(y, 98, axis=0).astype(np.float32))
         # fine fibres: tiny per-strand ripples
-        y += STRAND_LOOSE[si][:, None] * jit[:, None] * np.sin(TAU * 1.1 * xn[None, :] + sph[:, None] + p)
+        # (no fibre jitter: the reference is a smooth film)
         # sheen: faces turned toward the viewer are a touch brighter
-        rim = 0.55 + 2.6 * np.abs(v[:, None]) ** 6 * np.where(v[:, None] > 0, 1.0, 0.4)   # bright lower edge, soft top
+        rim = 1.0 + RIM * np.abs(v[:, None]) ** 10   # faint film edge
         nz = np.zeros((n, W), np.float32)
         amp = 0.0
         for f, phs, gx, sp, a in STREAKS[si]:
             nz += a * np.sin(TAU * f * (v[:, None] + 1) / 2 + phs + TAU * gx * xn[None, :] + sp * p)
             amp += a
-        streak = np.clip(0.5 + 0.5 * nz / (0.6 * amp), 0, 1) ** 1.1 * 1.35 + 0.35   # glossy satin bands, see-through gaps
-        w = bright * along[None, :] * (0.45 + 0.55 * np.abs(ct)[None, :]) * rim * streak
+        streak = 1.0 + GLOSS_VAR * (nz / amp)          # only a faint, broad sheen variation   # glossy satin bands, see-through gaps
+        w = bright * along[None, :] * rim * streak   # brightness from how edge-on the film is (strand density)
         y0 = np.floor(y).astype(np.int32)
         f = (y - y0).astype(np.float32)
         ok = (y0 >= 0) & (y0 < H - 1)
@@ -86,12 +103,17 @@ def ribbon(t):
         acc += np.bincount(idx, (w * (1 - f))[ok], H * W).astype(np.float32)
         acc += np.bincount(idx + W, (w * f)[ok], H * W).astype(np.float32)
     acc = acc.reshape(H, W)
-    fine = cv2.GaussianBlur(acc, (0, 0), 1.9)     # glossy bands: bright core, soft edge
+    fine = cv2.GaussianBlur(acc, (0, 0), FINE_SIGMA)     # glossy bands: bright core, soft edge
     mid = cv2.GaussianBlur(acc, (0, 0), 6.0)
     body = cv2.GaussianBlur(acc, (0, 0), 14.0)
     small = cv2.resize(acc, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
     halo = cv2.resize(cv2.GaussianBlur(small, (0, 0), 7.0), (W, H), interpolation=cv2.INTER_LINEAR) * 16
-    v = 0.22 * fine + 0.13 * mid + 0.06 * body * (1.6 - xn)[None, :] + 0.008 * halo
+    v = 0.22 * fine + 0.21 * mid + 0.10 * body * (1.6 - xn)[None, :] + 0.008 * halo
+    # the film's own faint, even body (a see-through membrane), soft at its edges
+    top, bot = FILM[0]
+    rows = np.arange(H, dtype=np.float32)[:, None]
+    inside = np.clip((rows - top[None, :]) / 10.0, 0, 1) * np.clip((bot[None, :] - rows) / 10.0, 0, 1)
+    v = v + FILL * cv2.GaussianBlur(inside, (0, 0), 4) * along[None, :]
     # overlaps and folds light up like the reference (its p99/p99.9 highlights are ~88/119)
     v = v + CROSS_K * np.maximum(v - CROSS_T, 0) + 3.0 * np.maximum(v - 2.2, 0) ** 2
     return v, c, LOWER[0]
@@ -105,40 +127,44 @@ def ribbon(t):
 # (median 0 px/s, +-4 px/s sideways, +-9 px/s vertically) and twinkle: brightness pulses at
 # 1-2.5 Hz, each flash ~0.3 s. Dots are soft (Gaussian sigma ~1.35 px); near the left end some are
 # out of focus (bigger, dimmer). Brightness p10/p50/p90/p99 = 35/88/165/229.
-def make_twinklers(n, seed, xdist, fracdist):
+KMAX = 110   # max lives per loop (shortest life = T / KMAX)
+
+
+def make_twinklers(n, seed, xdist, fracdist, kmin=LIFE_KMIN, kmax=LIFE_KMAX):
+    """Each particle lives T/k seconds (k integer, so the loop is seamless): it fades in, stays
+    lit with a gentle shimmer, fades out, and is re-born somewhere new for its next life."""
     r = np.random.default_rng(seed)
-    p = dict(n=n)
-    p['x'] = xdist(r, n)
-    p['frac'] = fracdist(r, n)
-    p['vx'] = r.normal(0, 4, n)
-    p['vy'] = r.normal(0, 9, n)
-    # twinkle: integer cycles per loop so the video loops
-    p['k1'] = r.integers(22, 75, n)
-    p['k2'] = r.integers(3, 9, n)          # slow swell of each dot's strength
-    p['ph1'] = r.uniform(0, TAU, n)
-    p['ph2'] = r.uniform(0, TAU, n)
-    p['amp'] = np.clip(r.lognormal(np.log(84), 0.8, n), 18, 300)
-    p['gamma'] = np.where(r.uniform(0, 1, n) < 0.18, r.uniform(0.25, 0.6, n), r.uniform(0.9, 2.2, n))   # some glow steadily
+    p = dict(n=n, shape=(KMAX, n))
+    p['x'] = xdist(r, KMAX * n).reshape(KMAX, n)          # one spot per life
+    p['frac'] = fracdist(r, KMAX * n).reshape(KMAX, n)
+    p['vx'] = r.normal(0, 4, (KMAX, n))
+    p['vy'] = r.normal(0, 6, (KMAX, n))
+    p["amp"] = np.clip(r.lognormal(np.log(53), 0.8, (KMAX, n)), 11, 230)
+    p['k'] = r.integers(kmin, kmax + 1, n)
+    p['ph0'] = r.uniform(0, 1, n)
+    p['ks'] = r.integers(SHIM_KMIN, SHIM_KMAX + 1, n)    # shimmer frequency (cycles per loop)
+    p['phs'] = r.uniform(0, TAU, n)
+    p['depth_s'] = r.uniform(SHIM_DMIN, SHIM_DMAX, n)
     return p
 
 
-LEFT = make_twinklers(330, 21, lambda r, n: 310 * r.uniform(0, 1, n) ** 1.95 - 6,
+LEFT = make_twinklers(106, 21, lambda r, n: 310 * r.uniform(0, 1, n) ** 1.95 - 6,
                       lambda r, n: np.clip(r.normal(0.0, 0.55, n), -1.4, 1.4))
-MIDP = make_twinklers(136, 22, lambda r, n: r.uniform(300, 900, n),
-                      lambda r, n: np.where(r.uniform(0, 1, n) < 0.7, r.uniform(-1.6, 0.9, n), r.uniform(-2.4, 1.8, n)))
-RIGHTP = make_twinklers(104, 23, lambda r, n: r.uniform(900, W + 10, n),
-                        lambda r, n: np.where(r.uniform(0, 1, n) < 0.7, r.uniform(-1.6, 0.9, n), r.uniform(-2.4, 1.8, n)))
+MIDP = make_twinklers(59, 22, lambda r, n: r.uniform(300, 900, n),
+                      lambda r, n: np.where(r.uniform(0, 1, n) < 0.88, r.uniform(-0.85, 0.8, n), r.uniform(-1.6, 1.4, n)))
+RIGHTP = make_twinklers(44, 23, lambda r, n: r.uniform(900, W + 10, n),
+                        lambda r, n: np.where(r.uniform(0, 1, n) < 0.88, r.uniform(-0.85, 0.8, n), r.uniform(-1.6, 1.4, n)))
 # depth: some of the left-end dots are close to the camera (out of focus)
 _r = np.random.default_rng(29)
 LEFT['wedge'] = True
-LEFT['frac_u'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.7, _r.uniform(-1.6, 0.9, LEFT['n']), _r.uniform(-2.4, 1.8, LEFT['n']))
-LEFT['depth'] = np.where(_r.uniform(0, 1, LEFT['n']) < 0.6 * np.exp(-np.clip(LEFT['x'], 0, None) / 75),   # out-of-focus only at the very edge
- np.where(_r.uniform(0, 1, LEFT['n']) < 0.35, 2, 1), 0)
+_sh = LEFT['shape']
+LEFT['frac_u'] = np.where(_r.uniform(0, 1, _sh) < 0.88, _r.uniform(-0.85, 0.8, _sh), _r.uniform(-1.6, 1.4, _sh))
+LEFT['depth'] = np.where(_r.uniform(0, 1, _sh) < 0.6 * np.exp(-np.clip(LEFT['x'], 0, None) / 75),   # out-of-focus only at the very edge
+ np.where(_r.uniform(0, 1, _sh) < 0.35, 2, 1), 0)
 LEFT['amp'] = LEFT['amp'] * 0.6 * (1 + 1.2 * np.exp(-np.clip(LEFT['x'], 0, None) / 170) + 0.6 * np.exp(-((LEFT['x'] - 230) / 90) ** 2))
 MIDP['amp'] = MIDP['amp'] * 1.05
-RIGHTP['amp'] = RIGHTP['amp'] * 1.22
-DUST = make_twinklers(60, 24, lambda r, n: r.uniform(0, W, n), lambda r, n: r.uniform(-4.5, 4.5, n))
-DUST['k1'] = np.random.default_rng(25).integers(8, 30, DUST['n'])
+RIGHTP['amp'] = RIGHTP['amp'] * 1.05
+DUST = make_twinklers(22, 24, lambda r, n: r.uniform(0, W, n), lambda r, n: r.uniform(-4.5, 4.5, n), kmin=6, kmax=16)
 DUST['amp'] = DUST['amp'] * 0.45
 
 
@@ -151,27 +177,52 @@ def splat(buf, px, py, val):
         np.add.at(buf, (yy[ok], xx[ok]), (val * wgt)[ok])
 
 
+def bright_y(xi, u):
+    """y where the ribbon's brightness in column xi reaches quantile u (dots favour bright parts)."""
+    rib = RIBNOW[0]
+    cols = rib[:, xi] ** 1.6 + 1e-4
+    cdf = np.cumsum(cols, axis=0)
+    cdf /= cdf[-1:, :]
+    return (cdf < np.clip(u, 0.005, 0.995)[None, :]).sum(axis=0).astype(np.float32)
+
+
+RIBNOW = [None]
+
+
 def twinkle_pos(ps, t, c, lower):
     p = TAU * t / T
-    # drift: a slow periodic wander around the anchor (keeps the loop)
-    px = ps['x'] + ps['vx'] * (T / TAU) * 0.25 * np.sin(p + ps['ph2'])
+    life = T / ps['k']
+    u = t / life + ps['ph0']
+    cyc = np.floor(u)
+    a = u - cyc
+    idx = np.mod(cyc, ps['k']).astype(int)
+    col = np.arange(ps['n'])
+    get = lambda key: ps[key][idx, col]
+    px = get('x') + get('vx') * a * life
     xi = np.clip(px, 0, W - 1).astype(int)
     half = np.maximum(lower[xi] - c[xi], 30)
+    frac = get('frac')
     if ps.get('wedge'):
-        # left end: centred on the lower half of the sheet, a wedge ~150 px tall at the screen
-        # edge; from ~200 px on, spread evenly over the whole sheet like the reference
-        mid = c[xi] - 38                        # the reference's left cluster sits on the sheet's centre/upper part
+        # left end: a wedge on the sheet's centre/upper part at the screen edge; from ~200 px on,
+        # spread evenly over the whole sheet like the reference
         spread = 75 * np.clip(1 - px / 420, 0, 1) + 24
-        wedge = mid + ps['frac'] * spread
-        even = c[xi] + 12 + ps['frac_u'] * half * 1.1
+        wedge = c[xi] + frac * spread
+        fu = get('frac_u')
+        ftop, fbot = FILM[0]
+        even = np.where(np.abs(fu) <= 0.85, bright_y(xi, 0.5 + 0.5 * fu / 0.85),
+                        ftop[xi] + (0.5 + 0.5 * fu) * (fbot[xi] - ftop[xi]))
         wgt = np.clip(1 - px / 220, 0, 1)
         py = wgt * wedge + (1 - wgt) * even
     else:
-        py = c[xi] + 12 + ps['frac'] * half
-    py = py + ps['vy'] * (T / TAU) * 0.12 * np.sin(2 * p + ps['ph1'])
-    pulse = np.maximum(0, np.sin(ps['k1'] * p + ps['ph1'])) ** ps['gamma']
-    swell = 0.55 + 0.45 * np.sin(ps['k2'] * p + ps['ph2'])
-    return px, py, ps['amp'] * pulse * swell
+        ftop, fbot = FILM[0]
+        py = np.where(np.abs(frac) <= 0.85, bright_y(xi, 0.5 + 0.5 * frac / 0.85),
+                      ftop[xi] + (0.5 + 0.5 * frac) * (fbot[xi] - ftop[xi]))
+    py = py + get('vy') * a * life
+    # envelope: fade in, steady, fade out
+    e = np.clip(np.minimum(a, 1 - a) / FADE, 0, 1)
+    env = e * e * (3 - 2 * e)
+    shimmer = 1 - ps['depth_s'] * (0.5 + 0.5 * np.sin(ps['ks'] * p + ps['phs']))
+    return px, py, get('amp') * env * shimmer
 
 
 def particles(t, c, lower):
@@ -181,7 +232,9 @@ def particles(t, c, lower):
     for ps in (LEFT, MIDP, RIGHTP):
         px, py, val = twinkle_pos(ps, t, c, lower)
         if 'depth' in ps:
-            d = ps['depth']
+            life = T / ps['k']
+            idx = np.mod(np.floor(t / life + ps['ph0']), ps['k']).astype(int)
+            d = ps['depth'][idx, np.arange(ps['n'])]
             splat(small, px[d == 0], py[d == 0], val[d == 0])
             splat(med, px[d == 1], py[d == 1], val[d == 1])
             splat(big, px[d == 2], py[d == 2], val[d == 2] * 0.8)
@@ -225,15 +278,16 @@ def floor_glow(t):
 def frame(i):
     t = i / FPS
     rib, c, lower = ribbon(t)
+    RIBNOW[0] = rib
     # soft light pooled in the sheet at its left end
-    glow = 0.5 * np.exp(-(xs[None, :] / 260.0) ** 2 - ((np.arange(H)[:, None] - lower[0] + 40) / 150.0) ** 2) * MOTTLE
+    glow = 0.88 * np.exp(-(xs[None, :] / 260.0) ** 2 - ((np.arange(H)[:, None] - lower[0] + 40) / 150.0) ** 2) * MOTTLE
     val = rib + glow.astype(np.float32)
     img = 255 * (1 - np.exp(-val * GAIN))
     if TONE_LUT is not None:                     # tone curve fitted to the reference's ribbon brightness
         img = np.interp(img, TONE_LUT[0], TONE_LUT[1]).astype(np.float32)
     if RIBBON_ONLY:
         return img
-    pts = particles(t, c, lower) * 255
+    pts = particles(t, c, lower) * 255 if PARTICLES else 0
     img = img + pts * (1 - img / 300)            # glints sit on top of the sheet (screen-like)
     img = img + floor_glow(t)
     img += np.random.default_rng(i).uniform(-1.0, 1.0, (H, W)).astype(np.float32)  # dither (no banding)
@@ -250,5 +304,6 @@ if __name__ == '__main__':
             cv2.imwrite(f'/home/claude/bgvid/out_{tt:g}.png', frame(int(tt * FPS)))
     elif mode == 'raw':
         a, b = int(sys.argv[2]), int(sys.argv[3])
-        for i in range(a, b):
+        step = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+        for i in range(a, b, step):
             sys.stdout.buffer.write(frame(i).tobytes())
