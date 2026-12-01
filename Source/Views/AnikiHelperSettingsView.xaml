@@ -1077,11 +1077,11 @@
                                                        Style="{StaticResource SmallNoteText}"
                                                        Margin="0,4,0,8"/>
 
-                                            <CheckBox Content="Hub background: play the login screen video"
+                                            <CheckBox Content="Hub &amp; browser background: play the login screen video"
                                                       IsChecked="{Binding Settings.HubLoginVideoBackground, UpdateSourceTrigger=PropertyChanged}"
                                                       Margin="0,10,0,4"/>
 
-                                            <TextBlock Text="Plays the same looping video as the login screen behind the Welcome Hub (muted, paused when the hub isn't showing). Turn off to get the theme's background image back."
+                                            <TextBlock Text="Plays the same looping video as the login screen behind the Welcome Hub and the web browser's home screen (muted, paused when not showing). Turn off to get the original backgrounds back."
                                                        Style="{StaticResource SmallNoteText}"
                                                        TextWrapping="Wrap"
                                                        Margin="24,0,0,8"/>

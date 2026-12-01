@@ -169,6 +169,7 @@
     <Compile Include="Services\UI\FastScrollViewerBehavior.cs" />
     <Compile Include="Services\UI\FilterBackgroundService.cs" />
     <Compile Include="Services\UI\HubVideoBackgroundService.cs" />
+    <Compile Include="Services\UI\LoopingVideoBackground.cs" />
     <Compile Include="Services\UI\ImageMemoryCache.cs" />
     <Compile Include="Services\Video\FullscreenShutdownVideoHook.cs" />
     <Compile Include="Services\MediaGallery\AnikiMediaGameItem.cs" />

@@ -425,6 +425,14 @@ namespace AnikiHelper.Services.WebBrowser
         /// <summary>Set by the plugin: opens the playback devices / mixer box over the browser.</summary>
         public Action OpenAudioControls { get; set; }
 
+        /// <summary>
+        /// Set by the plugin: the login screen video to loop behind the home screen (null = the
+        /// plain dark background).
+        /// </summary>
+        public Func<Uri> BackgroundVideoProvider { get; set; }
+
+        private global::AnikiHelper.Services.UI.LoopingVideoBackground homeVideo;
+
         private DateTime lastAudioControlsUtc = DateTime.MinValue;
         private DateTime lastFooterToggleUtc = DateTime.MinValue;
 
@@ -1246,6 +1254,24 @@ namespace AnikiHelper.Services.WebBrowser
             {
                 Background = Brushes.Black
             };
+
+            // Same looping video as the login screen / Welcome Hub behind the home screen
+            // (web pages cover it; it only plays on the home screen with Playnite in front).
+            Uri backgroundVideo = null;
+            try { backgroundVideo = BackgroundVideoProvider?.Invoke(); } catch { }
+            if (backgroundVideo != null)
+            {
+                homeVideo = new global::AnikiHelper.Services.UI.LoopingVideoBackground(logger, 0.75)
+                {
+                    ShouldPlay = () => IsOpen && !closing && viewMode == AnikiWebBrowserViewMode.Home &&
+                                       homeView != null && homeView.IsVisible &&
+                                       global::AnikiHelper.Services.UI.LoopingVideoBackground.PlayniteIsForeground()
+                };
+                homeVideo.Source = backgroundVideo;
+                mainArea.Children.Add(homeVideo);
+                homeView.Background = Brushes.Transparent;
+            }
+
             mainArea.Children.Add(homeView);
             mainArea.Children.Add(browserArea);
 
@@ -3122,6 +3148,12 @@ namespace AnikiHelper.Services.WebBrowser
                 try { host.LocationChanged -= WindowHost_LocationChanged; } catch { }
                 try { host.SizeChanged -= WindowHost_SizeChanged; } catch { }
                 try { host.PreviewKeyDown -= WindowHost_PreviewKeyDown; } catch { }
+            }
+
+            if (homeVideo != null)
+            {
+                try { homeVideo.Release(); } catch { }
+                homeVideo = null;
             }
 
             // Break the WPF visual-tree references before disposing the native WebView2

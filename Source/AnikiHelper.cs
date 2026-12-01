@@ -8702,6 +8702,10 @@ namespace AnikiHelper
                 Settings,
                 logger,
                 () => anikiThemeSettingsService?.CurrentThemePath);
+            if (webBrowserService != null)
+            {
+                webBrowserService.BackgroundVideoProvider = () => hubVideoBackgroundService?.CurrentVideo;
+            }
 
             Settings.FirstSetup = new AnikiFirstSetupViewModel(
                 this,
