@@ -1826,10 +1826,6 @@ namespace AnikiHelper.Services.Spotify
             searchList = (ItemsControl)root.FindName("SearchList");
             searchStatus = (TextBlock)root.FindName("SearchStatus");
             searchList.ItemsSource = searchItems;
-            foreach (var feed in new[] { recentItems, searchItems, playlistItems, artistLatest, artistAlbums, artistTop, playlistTracks, queueItems })
-            {
-                feed.CollectionChanged += (fs, fe) => FeedPredictions(fe.NewItems);
-            }
             searchChevron.Text = GlyphChevronDown;
             searchButton.Click += (s, e) => OpenSearchKeyboard();
             searchHeader.Click += (s, e) => ToggleSection(searchList, searchChevron);
@@ -2182,7 +2178,6 @@ namespace AnikiHelper.Services.Spotify
                     }
                 };
                 raise.Start();
-                global::AnikiHelper.Services.UI.KeyboardPredictionService.Context = "music";
                 var result = global::Playnite.SDK.API.Instance.Dialogs.SelectString(
                     "Search Spotify", "Spotify", lastSearch ?? string.Empty);
                 raise.Stop();
@@ -2197,7 +2192,6 @@ namespace AnikiHelper.Services.Spotify
             finally
             {
                 keyboardSessionOpen = false;
-                global::AnikiHelper.Services.UI.KeyboardPredictionService.Context = null;
                 if (window != null)
                 {
                     window.Topmost = true;
@@ -2225,50 +2219,6 @@ namespace AnikiHelper.Services.Spotify
             {
                 var t = SearchAsync(query.Trim());
             }
-        }
-
-        /// <summary>Names shown in the panel become keyboard predictions for music searches.</summary>
-        private static void FeedPredictions(System.Collections.IList items)
-        {
-            if (items == null || items.Count == 0)
-            {
-                return;
-            }
-
-            var names = new List<string>();
-            foreach (var o in items)
-            {
-                var item = o as SpotifyListItem;
-                if (item == null)
-                {
-                    continue;
-                }
-
-                names.Add(item.Title);
-                foreach (var text in new[] { item.Subtitle, item.Owner })
-                {
-                    if (string.IsNullOrWhiteSpace(text))
-                    {
-                        continue;
-                    }
-
-                    foreach (var part in text.Split(new[] { ", ", " · ", " • ", " & " }, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var p = part.Trim();
-                        var lower = p.ToLowerInvariant();
-                        if (p.Length < 2 || p.Any(char.IsDigit) && (lower.Contains("song") || lower.Contains("track") || lower.Contains("follower")) ||
-                            lower == "playlist" || lower == "album" || lower == "single" || lower == "ep" || lower == "artist" ||
-                            lower == "compilation" || lower == "liked songs" || lower.StartsWith("by ") || lower == "spotify")
-                        {
-                            continue;
-                        }
-
-                        names.Add(p);
-                    }
-                }
-            }
-
-            global::AnikiHelper.Services.UI.KeyboardPredictionService.FeedMusic(names);
         }
 
         private void OpenAnikiSearchKeyboard()

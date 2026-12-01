@@ -14,10 +14,12 @@ using System.Windows.Threading;
 namespace AnikiHelper.Services.UI
 {
     /// <summary>
-    /// Adds a row of word / title predictions to Playnite's fullscreen keyboard, between the text
-    /// box and the keys. Works wherever that keyboard opens (library search, Spotify search,
-    /// browser). D-pad up from the top row reaches it; holding LT jumps there and releasing LT
-    /// goes back to the key you were on (a quick tap stays in the row).
+    /// Adds a row of word predictions to Playnite's fullscreen keyboard, between the text box and
+    /// the keys. Works wherever that keyboard opens (library search, Spotify search, browser).
+    /// The far-left chip is the word being typed; pressing any chip adds that word to a personal
+    /// dictionary (suggested first from then on) and puts a space after it. D-pad up from the top
+    /// row reaches the row; holding LT jumps there and releasing LT goes back to the key you were
+    /// on (a quick tap stays in the row).
     /// </summary>
     public sealed class KeyboardPredictionService : IDisposable
     {
@@ -32,9 +34,6 @@ namespace AnikiHelper.Services.UI
         private DateTime gamesLoadedUtc = DateTime.MinValue;
         private int gamesLoadedCount = -1;
         private bool lexiconLoaded;
-
-        /// <summary>Set to "music" while the Spotify panel's search keyboard is open.</summary>
-        public static string Context { get; set; }
 
         public KeyboardPredictionService(IPlayniteAPI api, string dataDir, ILogger logger)
         {
@@ -70,7 +69,7 @@ namespace AnikiHelper.Services.UI
                         }
                     }
 
-                    predictor.LoadSaved();
+                    predictor.LoadPersonal();
                 }
                 catch (Exception ex)
                 {
@@ -79,27 +78,6 @@ namespace AnikiHelper.Services.UI
             });
 
             RefreshGames();
-        }
-
-        /// <summary>Song, artist, album and playlist names seen in the Spotify panel.</summary>
-        public static void FeedMusic(IEnumerable<string> names)
-        {
-            var c = current;
-            if (c == null || names == null)
-            {
-                return;
-            }
-
-            var list = names.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
-            if (list.Count == 0)
-            {
-                return;
-            }
-
-            Task.Run(() =>
-            {
-                try { c.predictor.AddMusic(list); } catch { }
-            });
         }
 
         private void RefreshGames()
@@ -123,7 +101,7 @@ namespace AnikiHelper.Services.UI
                     .Select(g => g.Name).ToList();
                 Task.Run(() =>
                 {
-                    try { predictor.SetGames(names); } catch { }
+                    try { predictor.SetLibraryNames(names); } catch { }
                 });
             }
             catch (Exception ex)
@@ -172,7 +150,6 @@ namespace AnikiHelper.Services.UI
             private Border bar;
             private Grid content;
             private Grid keysGrid;
-            private bool music;
             private bool refreshQueued;
             private bool ltDown;
             private DateTime ltPressedUtc;
@@ -195,19 +172,6 @@ namespace AnikiHelper.Services.UI
                 {
                     owner.logger?.Warn("[AnikiHelper][Predict] Keyboard layout not recognised; predictions skipped.");
                     return;
-                }
-
-                music = string.Equals(Context, "music", StringComparison.OrdinalIgnoreCase);
-                try
-                {
-                    var caption = window.GetType().GetProperty("Text")?.GetValue(window) as string;
-                    if (!music && caption != null && caption.IndexOf("Spotify", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        music = true;
-                    }
-                }
-                catch
-                {
                 }
 
                 keysGrid = keys;
@@ -383,7 +347,7 @@ namespace AnikiHelper.Services.UI
                 List<KeyboardSuggestion> list;
                 try
                 {
-                    list = owner.predictor.Predict(textBox.Text, music, Slots);
+                    list = owner.predictor.Predict(textBox.Text, Slots);
                 }
                 catch (Exception ex)
                 {
@@ -477,6 +441,15 @@ namespace AnikiHelper.Services.UI
                 }
 
                 var pick = shown[index];
+                var before = textBox.Text;
+                var cut = before.LastIndexOf(' ');
+                var previousWord = pick.Kind == SuggestionKind.NextWord ? before : (cut >= 0 ? before.Substring(0, cut) : string.Empty);
+                previousWord = previousWord.TrimEnd();
+                previousWord = previousWord.Substring(previousWord.LastIndexOf(' ') + 1);
+                owner.predictor.Learn(pick.Word, previousWord);
+                var p = owner.predictor;
+                Task.Run(() => p.Save());
+
                 textBox.Text = pick.Result;
                 textBox.CaretIndex = textBox.Text.Length;
                 ltJumped = false;
@@ -628,24 +601,6 @@ namespace AnikiHelper.Services.UI
                     if (textBox.Text.EndsWith(" ", StringComparison.Ordinal))
                     {
                         textBox.Text = textBox.Text.TrimEnd();
-                    }
-
-                    var confirmed = true;
-                    try
-                    {
-                        var field = window.GetType().GetField("result", BindingFlags.Instance | BindingFlags.NonPublic);
-                        if (field != null)
-                        {
-                            confirmed = (MessageBoxResult)field.GetValue(window) == MessageBoxResult.OK;
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    if (confirmed)
-                    {
-                        owner.predictor.Learn(textBox.Text, music);
                     }
 
                     var p = owner.predictor;

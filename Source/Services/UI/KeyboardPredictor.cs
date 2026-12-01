@@ -10,72 +10,55 @@ namespace AnikiHelper.Services.UI
 {
     internal enum SuggestionKind
     {
+        Typed,
         Word,
-        NextWord,
-        Phrase
+        NextWord
     }
 
     internal sealed class KeyboardSuggestion
     {
         public string Display { get; set; }
+        public string Word { get; set; }
         public string Result { get; set; }
         public SuggestionKind Kind { get; set; }
         public double Score { get; set; }
     }
 
     /// <summary>
-    /// Word and title predictions for the controller keyboard. Sources, best first: things you've
-    /// searched before, your game library's titles, music names seen in the Spotify panel, then an
-    /// English word list (ESDB/SCOWL, ranked by how common each word is) with extra music and
-    /// gaming vocabulary.
+    /// Word predictions for the controller keyboard. One general dictionary: an English word list
+    /// (ESDB/SCOWL, ranked by how common each word is) plus single-word names from the game library
+    /// (Mario, Zelda, Bandicoot...). Every suggestion you press goes into a personal dictionary,
+    /// which is suggested first from then on, along with the word you usually type next.
     /// </summary>
     internal sealed class KeyboardPredictor
     {
-        private const int SrcGame = 1;
-        private const int SrcMusic = 2;
-        private const int SrcHistory = 4;
-        private const int MaxMusicPhrases = 3000;
-        private const int MaxHistory = 400;
+        private const int MaxPersonal = 5000;
+        private const int MaxFollowers = 12;
 
-        private sealed class Phrase
+        private sealed class PersonalWord
         {
             public string Text;
-            public string Norm;
-            public string[] NormWords;
-            public string[] OrigWords;
-            public int Src;
             public int Count;
             public long LastTicks;
-            public bool MusicContext;
-        }
-
-        private sealed class DynWord
-        {
-            public string Text;
-            public int Src;
-            public int Count;
         }
 
         private readonly object gate = new object();
-        private readonly Dictionary<string, Phrase> phrases = new Dictionary<string, Phrase>(StringComparer.Ordinal);
-        private readonly Dictionary<string, DynWord> dynWords = new Dictionary<string, DynWord>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PersonalWord> personal = new Dictionary<string, PersonalWord>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, int>> followers = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> boost = new Dictionary<string, int>(StringComparer.Ordinal);
-        private readonly HashSet<string> musicTerms = new HashSet<string>(StringComparer.Ordinal);
-        private readonly HashSet<string> gameTerms = new HashSet<string>(StringComparer.Ordinal);
+        private Dictionary<string, string> libraryWords = new Dictionary<string, string>(StringComparer.Ordinal);
+        private string[] libraryKeys = new string[0];
         private string[] lexWords = new string[0];
         private byte[] lexTiers = new byte[0];
         private Dictionary<string, byte> lexTierOf = new Dictionary<string, byte>(StringComparer.Ordinal);
-        private readonly string historyPath;
-        private readonly string musicPath;
+        private readonly string personalPath;
         private bool dirty;
 
         public KeyboardPredictor(string dataDir)
         {
             if (!string.IsNullOrEmpty(dataDir))
             {
-                var dir = Path.Combine(dataDir, "KeyboardPredictions");
-                historyPath = Path.Combine(dir, "history.tsv");
-                musicPath = Path.Combine(dir, "music.txt");
+                personalPath = Path.Combine(dataDir, "KeyboardPredictions", "personal.tsv");
             }
 
             var i = 0;
@@ -85,16 +68,6 @@ namespace AnikiHelper.Services.UI
                 {
                     boost[w] = i++;
                 }
-            }
-
-            foreach (var w in Split(MusicWords))
-            {
-                musicTerms.Add(w);
-            }
-
-            foreach (var w in Split(GamingWords))
-            {
-                gameTerms.Add(w);
             }
         }
 
@@ -131,13 +104,17 @@ namespace AnikiHelper.Services.UI
                 }
             }
 
-            // Vocabulary the general list misses or ranks too low.
-            foreach (var w in musicTerms.Concat(gameTerms))
+            // Everyday words the general list misses or ranks too low.
+            foreach (var w in Split(ExtraWords))
             {
                 if (!tiers.ContainsKey(w))
                 {
                     tiers[w] = 1;
                     words.Add(w);
+                }
+                else if (tiers[w] > 1)
+                {
+                    tiers[w] = 1;
                 }
             }
 
@@ -156,458 +133,339 @@ namespace AnikiHelper.Services.UI
             }
         }
 
-        public void LoadSaved()
+        public void LoadPersonal()
         {
+            if (personalPath == null || !File.Exists(personalPath))
+            {
+                return;
+            }
+
             try
             {
-                if (historyPath != null && File.Exists(historyPath))
+                lock (gate)
                 {
-                    foreach (var line in File.ReadAllLines(historyPath, Encoding.UTF8))
+                    foreach (var line in File.ReadAllLines(personalPath, Encoding.UTF8))
                     {
                         var p = line.Split('\t');
-                        if (p.Length < 4)
+                        if (p.Length >= 4 && p[0] == "w")
                         {
-                            continue;
+                            int count;
+                            long ticks;
+                            int.TryParse(p[1], out count);
+                            long.TryParse(p[2], out ticks);
+                            var key = Normalize(p[3]);
+                            if (key.Length > 0 && !key.Contains(' '))
+                            {
+                                personal[key] = new PersonalWord { Text = p[3], Count = Math.Max(1, count), LastTicks = ticks };
+                            }
                         }
-
-                        int count;
-                        long ticks;
-                        int.TryParse(p[1], out count);
-                        long.TryParse(p[2], out ticks);
-                        AddHistoryCore(p[3], p[0] == "m", Math.Max(1, count), ticks);
+                        else if (p.Length >= 4 && p[0] == "f")
+                        {
+                            int count;
+                            int.TryParse(p[3], out count);
+                            AddFollower(p[1], p[2], Math.Max(1, count));
+                        }
                     }
-                }
-
-                if (musicPath != null && File.Exists(musicPath))
-                {
-                    AddMusic(File.ReadAllLines(musicPath, Encoding.UTF8), false);
                 }
             }
             catch
             {
             }
-
-            dirty = false;
         }
 
         public void Save()
         {
-            if (!dirty || historyPath == null)
+            if (!dirty || personalPath == null)
             {
                 return;
             }
 
             try
             {
-                List<Phrase> hist;
-                List<string> music;
+                var lines = new List<string>();
                 lock (gate)
                 {
-                    hist = phrases.Values.Where(p => (p.Src & SrcHistory) != 0)
-                        .OrderByDescending(p => p.LastTicks).Take(MaxHistory).ToList();
-                    music = phrases.Values.Where(p => (p.Src & SrcMusic) != 0)
-                        .OrderByDescending(p => p.LastTicks).Take(MaxMusicPhrases).Select(p => p.Text).ToList();
+                    foreach (var p in personal.Values.OrderByDescending(p => p.LastTicks).Take(MaxPersonal))
+                    {
+                        lines.Add("w\t" + p.Count + "\t" + p.LastTicks + "\t" + p.Text);
+                    }
+
+                    foreach (var kv in followers)
+                    {
+                        foreach (var f in kv.Value)
+                        {
+                            lines.Add("f\t" + kv.Key + "\t" + f.Key + "\t" + f.Value);
+                        }
+                    }
+
                     dirty = false;
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(historyPath));
-                File.WriteAllLines(historyPath, hist.Select(p =>
-                    (p.MusicContext ? "m" : "g") + "\t" + p.Count + "\t" + p.LastTicks + "\t" + p.Text.Replace('\t', ' ')), Encoding.UTF8);
-                File.WriteAllLines(musicPath, music, Encoding.UTF8);
+                Directory.CreateDirectory(Path.GetDirectoryName(personalPath));
+                File.WriteAllLines(personalPath, lines, Encoding.UTF8);
             }
             catch
             {
             }
         }
 
-        public void SetGames(IEnumerable<string> names)
+        /// <summary>Single words from game names that a normal dictionary wouldn't have.</summary>
+        public void SetLibraryNames(IEnumerable<string> names)
         {
-            lock (gate)
+            var words = new Dictionary<string, string>(StringComparer.Ordinal);
+            var tiers = lexTierOf;
+            foreach (var name in names ?? Enumerable.Empty<string>())
             {
-                foreach (var p in phrases.Values)
+                foreach (var raw in name.Split(new[] { ' ', ':', '-', '/', '(', ')', '[', ']', ',', '.', '!', '?', '&', '+', '_', '~' }, StringSplitOptions.RemoveEmptyEntries))
                 {
-                    p.Src &= ~SrcGame;
-                }
-
-                foreach (var name in names ?? Enumerable.Empty<string>())
-                {
-                    AddPhrase(name, SrcGame, 0);
-                }
-
-                foreach (var key in phrases.Where(kv => kv.Value.Src == 0).Select(kv => kv.Key).ToList())
-                {
-                    phrases.Remove(key);
-                }
-            }
-        }
-
-        public void AddMusic(IEnumerable<string> names, bool markDirty = true)
-        {
-            var now = DateTime.UtcNow.Ticks;
-            lock (gate)
-            {
-                foreach (var name in names ?? Enumerable.Empty<string>())
-                {
-                    if (AddPhrase(name, SrcMusic, now) && markDirty)
-                    {
-                        dirty = true;
-                    }
-                }
-
-                var music = phrases.Values.Where(p => (p.Src & SrcMusic) != 0).ToList();
-                if (music.Count > MaxMusicPhrases + 200)
-                {
-                    foreach (var p in music.OrderBy(p => p.LastTicks).Take(music.Count - MaxMusicPhrases))
-                    {
-                        p.Src &= ~SrcMusic;
-                        if (p.Src == 0)
-                        {
-                            phrases.Remove(p.Norm);
-                        }
-                    }
-                }
-            }
-        }
-
-        /// <summary>Remembers a confirmed search so it's offered first next time.</summary>
-        public void Learn(string text, bool music)
-        {
-            text = (text ?? string.Empty).Trim();
-            if (text.Length < 2 || text.Length > 120)
-            {
-                return;
-            }
-
-            lock (gate)
-            {
-                AddHistoryCore(text, music, 1, DateTime.UtcNow.Ticks);
-                dirty = true;
-            }
-        }
-
-        private void AddHistoryCore(string text, bool music, int count, long ticks)
-        {
-            lock (gate)
-            {
-                var norm = Normalize(text);
-                if (norm.Length < 2)
-                {
-                    return;
-                }
-
-                Phrase p;
-                if (!phrases.TryGetValue(norm, out p))
-                {
-                    AddPhrase(text, SrcHistory, ticks);
-                    if (!phrases.TryGetValue(norm, out p))
-                    {
-                        return;
-                    }
-
-                    p.Count = 0;
-                }
-
-                p.Src |= SrcHistory;
-                p.Count += count;
-                p.LastTicks = Math.Max(p.LastTicks, ticks);
-                p.MusicContext = music;
-                foreach (var w in p.OrigWords)
-                {
-                    AddDynWord(w, SrcHistory, count, true);
-                }
-            }
-        }
-
-        private bool AddPhrase(string text, int src, long ticks)
-        {
-            text = CleanDisplay(text);
-            if (text.Length < 2 || text.Length > 140)
-            {
-                return false;
-            }
-
-            var norm = Normalize(text);
-            if (norm.Length < 2)
-            {
-                return false;
-            }
-
-            Phrase p;
-            var added = false;
-            if (!phrases.TryGetValue(norm, out p))
-            {
-                var orig = new List<string>();
-                var nw = new List<string>();
-                foreach (var raw in text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var o = TrimWord(raw);
-                    var n = Normalize(o);
-                    if (n.Length == 0 || n.Contains(' '))
+                    var w = TrimWord(raw);
+                    var key = Normalize(w);
+                    if (key.Length < 3 || key.Length > 20 || key.Contains(' ') || key.All(char.IsDigit))
                     {
                         continue;
                     }
 
-                    orig.Add(o);
-                    nw.Add(n);
-                }
+                    // Ordinary words ("the", "legend", "world") already come from the dictionary.
+                    byte tier;
+                    if (tiers.TryGetValue(key, out tier) && tier <= 1)
+                    {
+                        continue;
+                    }
 
-                p = new Phrase { Text = text, Norm = norm, NormWords = nw.ToArray(), OrigWords = orig.ToArray() };
-                phrases[norm] = p;
-                added = true;
-            }
-
-            if ((p.Src & src) == 0)
-            {
-                added = true;
-            }
-
-            p.Src |= src;
-            p.LastTicks = Math.Max(p.LastTicks, ticks);
-            if (src != SrcHistory)
-            {
-                foreach (var w in p.OrigWords)
-                {
-                    AddDynWord(w, src, 1, false);
+                    string existing;
+                    if (!words.TryGetValue(key, out existing) || (IsAllLower(existing) && !IsAllLower(w)))
+                    {
+                        words[key] = IsAllUpper(w) && w.Length > 4 ? Capitalize(w.ToLowerInvariant()) : w;
+                    }
                 }
             }
 
-            return added;
+            var keys = words.Keys.ToArray();
+            Array.Sort(keys, StringComparer.Ordinal);
+            lock (gate)
+            {
+                libraryWords = words;
+                libraryKeys = keys;
+            }
         }
 
-        private void AddDynWord(string word, int src, int count, bool always)
+        /// <summary>A suggestion was pressed: remember the word (and what came before it).</summary>
+        public void Learn(string word, string previous)
         {
-            var lower = Normalize(word);
-            if (lower.Length < 3 || lower.Contains(' '))
+            word = TrimWord(word ?? string.Empty);
+            var key = Normalize(word);
+            if (key.Length < 2 || key.Contains(' ') || word.Length > 30)
             {
                 return;
             }
 
-            // Titles are full of "the", "of", "and"... only names worth suggesting are kept, so a
-            // game called "The Witcher" doesn't turn every "th" into a capital "The".
-            byte tier;
-            if (!always && lexTierOf.TryGetValue(lower, out tier) && tier <= 1)
+            lock (gate)
             {
-                return;
+                PersonalWord p;
+                if (!personal.TryGetValue(key, out p))
+                {
+                    p = new PersonalWord { Text = word };
+                    personal[key] = p;
+                }
+                else if (!string.Equals(p.Text, word, StringComparison.Ordinal) && !IsAllLower(word))
+                {
+                    p.Text = word; // keep the casing you used last ("Zelda", "PS5")
+                }
+
+                p.Count++;
+                p.LastTicks = DateTime.UtcNow.Ticks;
+
+                var prev = Normalize(TrimWord(previous ?? string.Empty));
+                if (prev.Length > 0 && !prev.Contains(' '))
+                {
+                    AddFollower(prev, key, 1);
+                }
+
+                dirty = true;
+            }
+        }
+
+        private void AddFollower(string prev, string next, int count)
+        {
+            Dictionary<string, int> map;
+            if (!followers.TryGetValue(prev, out map))
+            {
+                map = new Dictionary<string, int>(StringComparer.Ordinal);
+                followers[prev] = map;
             }
 
-            DynWord d;
-            if (!dynWords.TryGetValue(lower, out d))
+            int c;
+            map.TryGetValue(next, out c);
+            map[next] = c + count;
+            if (map.Count > MaxFollowers)
             {
-                d = new DynWord { Text = word };
-                dynWords[lower] = d;
+                map.Remove(map.OrderBy(kv => kv.Value).First().Key);
             }
-            else if (IsAllLower(d.Text) && !IsAllLower(word))
-            {
-                d.Text = word;
-            }
-
-            d.Src |= src;
-            d.Count += count;
         }
 
         // ---------------------------------------------------------------- predicting
 
-        public List<KeyboardSuggestion> Predict(string input, bool music, int max)
+        public List<KeyboardSuggestion> Predict(string input, int max)
         {
             input = input ?? string.Empty;
             var results = new List<KeyboardSuggestion>();
             lock (gate)
             {
-                if (input.Trim().Length == 0)
+                var lastSpace = input.LastIndexOf(' ');
+                var token = input.Substring(lastSpace + 1);
+                var before = input.Substring(0, lastSpace + 1);
+                var prevWord = LastWord(before);
+                Dictionary<string, int> next;
+                followers.TryGetValue(Normalize(prevWord), out next);
+
+                if (token.Length == 0)
                 {
-                    // Nothing typed yet: recent searches (from this kind of search first).
-                    foreach (var p in phrases.Values.Where(p => (p.Src & SrcHistory) != 0)
-                        .OrderByDescending(p => (p.MusicContext == music ? 1 : 0))
-                        .ThenByDescending(p => p.LastTicks).Take(max))
+                    // Nothing typed for this word yet: what you usually type next, else your top words.
+                    IEnumerable<KeyValuePair<string, double>> picks;
+                    if (prevWord.Length > 0)
                     {
-                        results.Add(new KeyboardSuggestion { Display = p.Text, Result = p.Text, Kind = SuggestionKind.Phrase, Score = 1 });
+                        picks = (next ?? new Dictionary<string, int>()).Select(kv => new KeyValuePair<string, double>(kv.Key, kv.Value));
+                    }
+                    else
+                    {
+                        picks = personal.Select(kv => new KeyValuePair<string, double>(kv.Key, kv.Value.Count + RecencyBonus(kv.Value)));
+                    }
+
+                    foreach (var kv in picks.OrderByDescending(kv => kv.Value).Take(max))
+                    {
+                        var text = DisplayFor(kv.Key);
+                        results.Add(new KeyboardSuggestion { Display = text, Word = text, Result = input + text + " ", Kind = SuggestionKind.NextWord, Score = kv.Value });
                     }
 
                     return results;
                 }
 
-                var endsWithSpace = input.EndsWith(" ", StringComparison.Ordinal);
-                var lastSpace = input.LastIndexOf(' ');
-                var token = input.Substring(lastSpace + 1);
-                var before = input.Substring(0, lastSpace + 1);
-                var normInput = Normalize(input);
-                var tokens = normInput.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                // Far left: exactly what you're typing, so any word can be added.
+                results.Add(new KeyboardSuggestion { Display = token, Word = token, Result = before + token + " ", Kind = SuggestionKind.Typed, Score = double.MaxValue });
+
                 var normToken = Normalize(token);
-
-                var phraseHits = new List<KeyboardSuggestion>();
-                var nextWords = new Dictionary<string, KeyboardSuggestion>(StringComparer.OrdinalIgnoreCase);
-                if (normInput.Length >= 2 && tokens.Length > 0)
+                if (normToken.Length == 0 || normToken.Contains(' '))
                 {
-                    foreach (var p in phrases.Values)
+                    return results;
+                }
+
+                var hits = new Dictionary<string, KeyboardSuggestion>(StringComparer.Ordinal);
+
+                // 1. Your own words first.
+                foreach (var kv in personal)
+                {
+                    if (kv.Key.Length > normToken.Length && kv.Key.StartsWith(normToken, StringComparison.Ordinal))
                     {
-                        if (p.Norm == normInput)
-                        {
-                            continue;
-                        }
+                        var s = 200 + Math.Log(1 + kv.Value.Count) * 12 + RecencyBonus(kv.Value) - (kv.Key.Length - normToken.Length) * 0.5;
+                        Add(hits, kv.Key, MatchCase(kv.Value.Text, token), before, s);
+                    }
+                }
 
-                        var srcBoost = SourceBoost(p, music);
-                        double score = -1;
-                        if (p.Norm.StartsWith(normInput, StringComparison.Ordinal))
-                        {
-                            score = 130 + srcBoost;
-                        }
-                        else if (MatchesWordStarts(p.NormWords, tokens, endsWithSpace))
-                        {
-                            score = 95 + srcBoost;
-                        }
+                // 2. Names from your library.
+                var lib = libraryKeys;
+                for (var i = LowerBound(lib, normToken); i < lib.Length && lib[i].StartsWith(normToken, StringComparison.Ordinal); i++)
+                {
+                    if (lib[i].Length > normToken.Length)
+                    {
+                        Add(hits, lib[i], MatchCase(libraryWords[lib[i]], token), before, 62 - (lib[i].Length - normToken.Length) * 1.4);
+                    }
+                }
 
-                        if (score > 0)
-                        {
-                            score -= Math.Min(25, (p.Norm.Length - normInput.Length) * 0.25);
-                            phraseHits.Add(new KeyboardSuggestion { Display = p.Text, Result = p.Text, Kind = SuggestionKind.Phrase, Score = score });
-                        }
+                // 3. General English.
+                var words = lexWords;
+                var tiers = lexTiers;
+                var scanned = 0;
+                for (var i = LowerBound(words, normToken); i < words.Length && scanned < 6000; i++, scanned++)
+                {
+                    var w = words[i];
+                    if (!w.StartsWith(normToken, StringComparison.Ordinal))
+                    {
+                        break;
+                    }
 
-                        // After a space: the word that follows in titles that start like this.
-                        if (endsWithSpace && p.NormWords.Length > tokens.Length && StartsWithWords(p.NormWords, tokens))
+                    if (w.Length == normToken.Length)
+                    {
+                        continue;
+                    }
+
+                    double s = 50 - tiers[i] * 9 - (w.Length - normToken.Length) * 1.6;
+                    int rank;
+                    if (boost.TryGetValue(w, out rank))
+                    {
+                        s += 34 - rank * 0.06;
+                    }
+
+                    Add(hits, w, MatchCase(w, token), before, s);
+                }
+
+                // Words you've typed after the previous word get a lift.
+                if (next != null)
+                {
+                    foreach (var kv in next)
+                    {
+                        KeyboardSuggestion h;
+                        if (hits.TryGetValue(kv.Key, out h))
                         {
-                            var next = p.OrigWords[tokens.Length];
-                            var s = 80 + srcBoost;
-                            KeyboardSuggestion existing;
-                            if (!nextWords.TryGetValue(next, out existing) || existing.Score < s)
-                            {
-                                nextWords[next] = new KeyboardSuggestion { Display = next, Result = input + next + " ", Kind = SuggestionKind.NextWord, Score = s };
-                            }
+                            h.Score += 60 + kv.Value * 5;
                         }
                     }
                 }
 
-                var wordHits = new Dictionary<string, KeyboardSuggestion>(StringComparer.OrdinalIgnoreCase);
-                if (!endsWithSpace && normToken.Length >= 1 && !normToken.Contains(' '))
-                {
-                    // Names from history, games and music.
-                    foreach (var kv in dynWords)
-                    {
-                        if (kv.Key.Length <= normToken.Length || !kv.Key.StartsWith(normToken, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-
-                        var d = kv.Value;
-                        double s = 55;
-                        if ((d.Src & SrcHistory) != 0) s += 30 + Math.Min(15, Math.Log(1 + d.Count) * 6);
-                        if ((d.Src & SrcGame) != 0) s += music ? 8 : 22;
-                        if ((d.Src & SrcMusic) != 0) s += music ? 22 : 8;
-                        s -= (kv.Key.Length - normToken.Length) * 0.8;
-                        AddWord(wordHits, MatchCase(d.Text, token, true), before, s);
-                    }
-
-                    // General English (+ music / gaming vocabulary).
-                    var words = lexWords;
-                    var tiers = lexTiers;
-                    var lo = LowerBound(words, normToken);
-                    var scanned = 0;
-                    for (var i = lo; i < words.Length && scanned < 6000; i++, scanned++)
-                    {
-                        var w = words[i];
-                        if (!w.StartsWith(normToken, StringComparison.Ordinal))
-                        {
-                            break;
-                        }
-
-                        if (w.Length == normToken.Length)
-                        {
-                            continue;
-                        }
-
-                        double s = 50 - tiers[i] * 9 - (w.Length - normToken.Length) * 1.6;
-                        int rank;
-                        if (boost.TryGetValue(w, out rank))
-                        {
-                            s += 34 - rank * 0.06;
-                        }
-
-                        if (musicTerms.Contains(w)) s += music ? 22 : 6;
-                        if (gameTerms.Contains(w)) s += music ? 4 : 14;
-                        AddWord(wordHits, MatchCase(w, token, false), before, s);
-                    }
-                }
-
-                // Up to 3 full titles, the rest single words, best first.
-                var phrasePick = phraseHits.OrderByDescending(x => x.Score)
-                    .GroupBy(x => x.Display, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).Take(3).ToList();
-                var wordPick = wordHits.Values.Concat(nextWords.Values).OrderByDescending(x => x.Score).ToList();
-                foreach (var s in phrasePick.Concat(wordPick).OrderByDescending(x => x.Score))
+                foreach (var h in hits.Values.OrderByDescending(x => x.Score))
                 {
                     if (results.Count >= max)
                     {
                         break;
                     }
 
-                    if (results.Any(r => string.Equals(r.Display, s.Display, StringComparison.OrdinalIgnoreCase)))
+                    if (!results.Any(r => string.Equals(r.Display, h.Display, StringComparison.OrdinalIgnoreCase)))
                     {
-                        continue;
+                        results.Add(h);
                     }
-
-                    results.Add(s);
                 }
             }
 
             return results;
         }
 
-        private static void AddWord(Dictionary<string, KeyboardSuggestion> into, string word, string before, double score)
+        private string DisplayFor(string key)
+        {
+            PersonalWord p;
+            if (personal.TryGetValue(key, out p))
+            {
+                return p.Text;
+            }
+
+            string lib;
+            return libraryWords.TryGetValue(key, out lib) ? lib : key;
+        }
+
+        private static double RecencyBonus(PersonalWord p)
+        {
+            var days = (DateTime.UtcNow - new DateTime(Math.Max(p.LastTicks, DateTime.MinValue.Ticks), DateTimeKind.Utc)).TotalDays;
+            return days < 1 ? 8 : days < 7 ? 4 : days < 30 ? 2 : 0;
+        }
+
+        private static void Add(Dictionary<string, KeyboardSuggestion> into, string key, string display, string before, double score)
         {
             KeyboardSuggestion existing;
-            if (into.TryGetValue(word, out existing))
+            if (into.TryGetValue(key, out existing))
             {
-                existing.Score = Math.Max(existing.Score, score) + 4;
+                if (score > existing.Score)
+                {
+                    existing.Score = score;
+                }
+
                 return;
             }
 
-            into[word] = new KeyboardSuggestion { Display = word, Result = before + word + " ", Kind = SuggestionKind.Word, Score = score };
+            into[key] = new KeyboardSuggestion { Display = display, Word = display, Result = before + display + " ", Kind = SuggestionKind.Word, Score = score };
         }
 
-        private static double SourceBoost(Phrase p, bool music)
+        private static string LastWord(string text)
         {
-            double s = 0;
-            if ((p.Src & SrcHistory) != 0) s += 30 + Math.Min(20, Math.Log(1 + p.Count) * 8) + (p.MusicContext == music ? 10 : 0);
-            if ((p.Src & SrcGame) != 0) s += music ? 0 : 18;
-            if ((p.Src & SrcMusic) != 0) s += music ? 18 : 0;
-            return s;
-        }
-
-        private static bool MatchesWordStarts(string[] words, string[] tokens, bool lastComplete)
-        {
-            var wi = 0;
-            for (var t = 0; t < tokens.Length; t++)
-            {
-                var found = false;
-                var complete = lastComplete || t < tokens.Length - 1;
-                for (; wi < words.Length; wi++)
-                {
-                    if (complete ? words[wi] == tokens[t] : (tokens[t].Length >= 2 && words[wi].StartsWith(tokens[t], StringComparison.Ordinal)))
-                    {
-                        found = true;
-                        wi++;
-                        break;
-                    }
-                }
-
-                if (!found)
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        private static bool StartsWithWords(string[] words, string[] tokens)
-        {
-            for (var i = 0; i < tokens.Length; i++)
-            {
-                if (words[i] != tokens[i])
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            var parts = (text ?? string.Empty).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 0 ? string.Empty : TrimWord(parts[parts.Length - 1]);
         }
 
         private static int LowerBound(string[] arr, string key)
@@ -622,24 +480,24 @@ namespace AnikiHelper.Services.UI
             return lo;
         }
 
-        private static string MatchCase(string word, string typed, bool keepOwn)
+        private static string MatchCase(string word, string typed)
         {
             if (string.IsNullOrEmpty(typed) || string.IsNullOrEmpty(word))
             {
                 return word;
             }
 
-            if (typed.Length > 1 && typed.All(c => !char.IsLetter(c) || char.IsUpper(c)) && typed.Any(char.IsLetter))
+            if (typed.Length > 1 && typed.Any(char.IsLetter) && IsAllUpper(typed))
             {
                 return word.ToUpperInvariant();
             }
 
             if (char.IsUpper(typed[0]) && char.IsLower(word[0]))
             {
-                return char.ToUpperInvariant(word[0]) + word.Substring(1);
+                return Capitalize(word);
             }
 
-            return keepOwn ? word : word;
+            return word;
         }
 
         // ---------------------------------------------------------------- text helpers
@@ -656,8 +514,7 @@ namespace AnikiHelper.Services.UI
             var space = true;
             foreach (var ch in d)
             {
-                var cat = CharUnicodeInfo.GetUnicodeCategory(ch);
-                if (cat == UnicodeCategory.NonSpacingMark || ch == '\'' || ch == '’')
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark || ch == '\'' || ch == '’')
                 {
                     continue;
                 }
@@ -677,32 +534,6 @@ namespace AnikiHelper.Services.UI
             return sb.ToString().Trim();
         }
 
-        private static string CleanDisplay(string s)
-        {
-            if (string.IsNullOrWhiteSpace(s))
-            {
-                return string.Empty;
-            }
-
-            var sb = new StringBuilder(s.Length);
-            var space = false;
-            foreach (var ch in s.Trim())
-            {
-                if (char.IsWhiteSpace(ch) || char.IsControl(ch))
-                {
-                    if (!space) sb.Append(' ');
-                    space = true;
-                }
-                else
-                {
-                    sb.Append(ch);
-                    space = false;
-                }
-            }
-
-            return sb.ToString().Trim();
-        }
-
         private static string TrimWord(string w)
         {
             var start = 0;
@@ -712,9 +543,19 @@ namespace AnikiHelper.Services.UI
             return w.Substring(start, end - start);
         }
 
+        private static string Capitalize(string w)
+        {
+            return w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w.Substring(1);
+        }
+
         private static bool IsAllLower(string s)
         {
             return s.All(c => !char.IsLetter(c) || char.IsLower(c));
+        }
+
+        private static bool IsAllUpper(string s)
+        {
+            return s.All(c => !char.IsLetter(c) || char.IsUpper(c));
         }
 
         private static IEnumerable<string> Split(string s)
@@ -722,7 +563,7 @@ namespace AnikiHelper.Services.UI
             return s.Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries).Select(w => w.ToLowerInvariant());
         }
 
-        // Most common English words, roughly by frequency (ranks first among plain words).
+        // Most common English words, roughly by frequency (ranked first among plain words).
         private const string CommonWords = @"
 the be to of and a in that have it for not on with he as you do at this but his by from they we say her she or
 an will my one all would there their what so up out if about who get which go me when make can like time no just him
@@ -731,43 +572,36 @@ after use two how our work first well way even new want because any these give d
 were said did got made went came took knew thought told found gave left felt seemed being does doing done going
 coming getting making taking playing played play game games music song songs love life world never really still
 here where why very much more many before through down should own same another while last long great little old big
-high different small large next early young important few public bad right bad able best better sure free real
-full special easy clear recent certain personal open red difficult available likely short single medical current
-wrong private past foreign fine common poor natural significant similar hot dead central happy serious ready simple
-left physical general environmental financial blue democratic dark various entire close legal religious cold final
-main green nice huge popular traditional cultural night home house man woman child world school state family student
-group country problem hand part place case week company system program question number point government fact
-something nothing everything anything someone everyone anyone always often sometimes again around away together
-between under against without within during until though although however yet both each either every such those
-need feel become leave put mean keep let begin seem help talk turn start show hear run move live believe hold bring
-happen write provide sit stand lose pay meet include continue set learn change lead understand watch follow stop
-create speak read allow add spend grow open walk win offer remember consider appear buy wait serve die send expect
-build stay fall cut reach kill remain suggest raise pass sell require report decide pull tonight today tomorrow
-yesterday morning evening weekend best first last free online new top
+high different small large next early young important few public bad right best better sure free real
+full special easy clear recent certain personal open red difficult available likely short single current
+wrong past fine common happy serious ready simple left dark blue green black white night home house man woman
+child school family friend friends group country problem hand part place case week company system program question
+number point fact something nothing everything anything someone everyone anyone always often sometimes again
+around away together between under against without within during until though although however yet both each
+either every such those need feel become leave put mean keep let begin seem help talk turn start show hear run move
+live believe hold bring happen write provide sit stand lose pay meet include continue set learn change lead
+understand watch follow stop create speak read allow add spend grow open walk win offer remember consider appear buy
+wait serve die send expect build stay fall cut reach kill remain suggest raise pass sell require decide pull tonight
+today tomorrow yesterday morning evening weekend online top
 ";
 
-        private const string MusicWords = @"
-music song songs album albums artist artists band playlist playlists track tracks lyrics remix remixes cover covers
-acoustic live remastered remaster deluxe edition version instrumental karaoke single singles ep mixtape feat featuring
-radio station podcast podcasts episode episodes chill lofi lo-fi beats beat hip hop rap trap drill rnb soul funk jazz
-blues rock metal punk grunge indie alternative pop kpop jpop electronic edm house techno trance dubstep drum bass dnb
-ambient classical orchestra piano guitar violin vocal vocals country folk reggae reggaeton latin afrobeats gospel disco
-synthwave vaporwave phonk soundtrack ost score anthem ballad workout focus study sleep party summer throwback
-oldies hits greatest essentials mix daily discover weekly release radar liked favourites favorites slowed reverb
-sped nightcore bootleg mashup tour concert unplugged session sessions demo bonus intro outro interlude freestyle
-";
-
-        private const string GamingWords = @"
-game games gaming gamer gameplay multiplayer singleplayer coop co-op couch splitscreen split screen local online
-battle royale shooter fps rpg jrpg mmo mmorpg moba rts roguelike roguelite metroidvania platformer puzzle racing
-fighting sports simulator simulation sandbox survival horror adventure action strategy tactics turn based open
-world souls soulslike arcade retro indie remake remastered definitive complete edition goty ultimate deluxe collection
-trilogy anthology season dlc expansion bundle demo beta early access achievements trophies speedrun walkthrough
-guide boss level levels quest quests mission missions campaign story mode ranked casual controller keyboard mouse
-steam xbox playstation nintendo switch epic gog emulator emulation rom roms console handheld pc legend legends
-chronicles saga origins rising revenge return reloaded resurrection redux unleashed warfare war wars kingdom kingdoms
-dragon dragons dungeon dungeons knight knights hero heroes zombie zombies space galaxy star stars cyber cyberpunk
-dark souls ninja samurai pirate pirates mech robot robots monster monsters hunter hunters party kart racer drift
+        // Everyday vocabulary (music, games, internet) that the word list ranks too low or lacks.
+        private const string ExtraWords = @"
+music song songs album albums artist artists band playlist playlists track tracks lyrics remix remixes cover acoustic
+live remastered deluxe edition version instrumental karaoke single ep mixtape feat featuring radio podcast episode
+chill lofi beats hip hop rap trap drill rnb soul funk jazz blues rock metal punk indie alternative pop kpop jpop
+electronic edm house techno trance dubstep ambient classical orchestra piano guitar vocals country folk reggae
+reggaeton latin afrobeats gospel disco synthwave phonk soundtrack ost anthem ballad workout focus study sleep party
+throwback oldies hits greatest mix slowed reverb sped nightcore mashup concert unplugged freestyle
+game games gaming gamer gameplay multiplayer singleplayer coop couch splitscreen online battle royale shooter fps rpg
+jrpg mmo mmorpg moba rts roguelike roguelite metroidvania platformer puzzle racing fighting sports simulator
+simulation sandbox survival horror adventure action strategy tactics open world souls soulslike arcade retro indie
+remake remastered definitive complete goty ultimate collection trilogy anthology season dlc expansion bundle demo
+beta achievements trophies speedrun walkthrough guide boss level quest mission campaign story mode ranked controller
+keyboard mouse steam xbox playstation nintendo switch emulator console handheld legend chronicles saga origins
+reloaded unleashed warfare kingdom dragon dungeon knight hero zombie galaxy cyberpunk ninja samurai pirate mech robot
+monster hunter kart racer drift youtube twitch netflix spotify discord reddit google wiki trailer review tutorial
+funny memes reaction stream streamer highlights
 ";
     }
 }
