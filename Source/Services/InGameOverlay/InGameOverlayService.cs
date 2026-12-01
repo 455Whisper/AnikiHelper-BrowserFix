@@ -118,6 +118,44 @@ namespace AnikiHelper.Services.InGameOverlay
             get { return currentGame != null; }
         }
 
+        /// <summary>Opens the Spotify panel over the overlay (set by the plugin).</summary>
+        public Action<Action> OpenSpotifyPanel { get; set; }
+
+        /// <summary>True while a panel (Spotify) is open above the overlay and owns the controller.</summary>
+        public Func<bool> PanelOverOverlay { get; set; }
+
+        public void OpenSpotifyFromOverlay()
+        {
+            try
+            {
+                var open = OpenSpotifyPanel;
+                if (open == null)
+                {
+                    OpenMusicPlayerWindow();
+                    return;
+                }
+
+                open(() =>
+                {
+                    try
+                    {
+                        if (overlayWindow != null && overlayWindow.IsVisible)
+                        {
+                            overlayWindow.Activate();
+                            overlayWindow.Focus();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                logger.Warn(ex, "[AnikiHelper][Overlay] Could not open Spotify.");
+            }
+        }
+
         internal bool IsWindowsVirtualKeyboardSelected
         {
             get
@@ -587,7 +625,7 @@ namespace AnikiHelper.Services.InGameOverlay
                 state => gamepadMouseService?.ProcessInput(state),
                 () => gamepadMouseService?.SuspendInput(),
                 () => settings == null || settings.InGameOverlayEnabled,
-                () => overlayWindow != null && overlayWindow.IsVisible,
+                () => overlayWindow != null && overlayWindow.IsVisible && PanelOverOverlay?.Invoke() != true,
                 HandleOverlayControllerInput,
                 () => false,
                 isWebBrowserActive,

@@ -113,9 +113,25 @@ namespace AnikiHelper.Services.Spotify
             durationMs = duration;
             playing = isPlaying;
 
+            // Same song already on the card (shown instantly from Windows, now confirmed by
+            // Spotify): keep the current cover until the new one has finished loading, so the
+            // card doesn't blank for a moment and flicker.
+            var sameSong = window.IsVisible && card.Opacity > 0.5 && art.Source != null &&
+                           string.Equals(shownTitle, title ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            shownTitle = title ?? string.Empty;
             var image = Load(imageUrl, 300);
-            art.Source = image;
-            backgroundArt.Source = (ImageSource)image ?? AnikiSpotifyPanelService.GetDefaultBackground();
+            if (sameSong)
+            {
+                if (image != null)
+                {
+                    SwapArtWhenReady(image, shownTitle);
+                }
+            }
+            else
+            {
+                art.Source = image;
+                backgroundArt.Source = (ImageSource)image ?? AnikiSpotifyPanelService.GetDefaultBackground();
+            }
 
             Position();
             UpdateProgress();
@@ -384,6 +400,29 @@ namespace AnikiHelper.Services.Spotify
             remainingWave?.SetText(durationMs > 0
                 ? "-" + (int)remaining.TotalMinutes + ":" + remaining.Seconds.ToString("00")
                 : string.Empty);
+        }
+
+        private string shownTitle = string.Empty;
+
+        private void SwapArtWhenReady(BitmapImage image, string forTitle)
+        {
+            Action apply = () =>
+            {
+                if (string.Equals(shownTitle, forTitle, StringComparison.Ordinal))
+                {
+                    art.Source = image;
+                    backgroundArt.Source = image;
+                }
+            };
+
+            if (image.IsDownloading)
+            {
+                image.DownloadCompleted += (s, e) => apply();
+            }
+            else
+            {
+                apply();
+            }
         }
 
         private static BitmapImage Load(string url, int decodeWidth)

@@ -660,6 +660,42 @@ namespace AnikiHelper.Services.Spotify
         /// Opens only the Playback devices / Mixer box (no Spotify panel), e.g. from the web
         /// browser. <paramref name="onClosed"/> runs after it closes, to give focus back.
         /// </summary>
+        private Action overOverlayClosed;
+
+        /// <summary>
+        /// Opens the panel over the in-game overlay (Aniki Control Center). When it closes,
+        /// <paramref name="onClosed"/> runs instead of bringing Playnite's window forward.
+        /// </summary>
+        public void OpenOverOverlay(Action onClosed)
+        {
+            RunOnUi(() =>
+            {
+                if (IsOpen || signingIn)
+                {
+                    return;
+                }
+
+                overOverlayClosed = onClosed;
+                Open(null);
+                if (!IsOpen)
+                {
+                    overOverlayClosed = null;
+                    return;
+                }
+
+                try
+                {
+                    // The overlay is topmost too: re-assert so the panel sits above it.
+                    window.Topmost = false;
+                    window.Topmost = true;
+                    window.Activate();
+                }
+                catch
+                {
+                }
+            });
+        }
+
         public void OpenAudioOnly(Action onClosed)
         {
             RunOnUi(() =>
@@ -765,10 +801,11 @@ namespace AnikiHelper.Services.Spotify
                 HideQueueView();
                 CloseSide(false);
                 ReleaseExclusiveController();
-                var returnTo = audioOnly ? audioOnlyClosed : null;
-                var wasAudioOnly = audioOnly;
+                var returnTo = audioOnly ? audioOnlyClosed : overOverlayClosed;
+                var wasAudioOnly = audioOnly || overOverlayClosed != null;
                 audioOnly = false;
                 audioOnlyClosed = null;
+                overOverlayClosed = null;
 
                 var anim = new DoubleAnimation(window.Top, targetTop - window.Height, TimeSpan.FromMilliseconds(260))
                 {

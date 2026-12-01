@@ -607,7 +607,6 @@ namespace AnikiHelper.Services.InGameOverlay
                     keyboardButton,
                     achievementsSectionButton,
                     friendsButton,
-                    mediaSectionButton,
                     musicButton,
                     uniPlaySongButton,
                     audioSectionButton,
@@ -619,7 +618,6 @@ namespace AnikiHelper.Services.InGameOverlay
                     uniPlaySongButton,
                     audioSectionButton,
                     friendsButton,
-                    mediaSectionButton,
                     returnButton,
                     keyboardButton,
                     achievementsSectionButton,
@@ -1167,7 +1165,7 @@ namespace AnikiHelper.Services.InGameOverlay
             audioSectionButton = CreateButton(IconAudio, Loc("LOCInGameOverlayAudio", "Audio Switcher"), service.OpenAudioSwitcherWindow);
             friendsButton = CreateButton(IconFriends, Loc("LOCInGameOverlayFriends", "Friends"), service.OpenFriendsWindow);
             uniPlaySongButton = CreateButton(IconUniPlaySong, Loc("LOCInGameOverlayUniPlaySong", "UniPlaySong"), service.OpenUniPlaySongWindow);
-            musicButton = CreateButton(IconMusic, Loc("LOCInGameOverlayMusic", "Music Player"), service.OpenMusicPlayerWindow);
+            musicButton = CreateButton(IconMusic, "Spotify", service.OpenSpotifyFromOverlay);
             achievementsSectionButton = CreateButton(IconTrophy, Loc("LOCInGameOverlayAchievements", "Achievements"), service.OpenAchievementsWindow);
             quitButton = CreateButton(IconPower, Loc("LOCInGameOverlayQuitGame", "Quit Game"), service.RequestQuitGame);
 
@@ -3355,7 +3353,7 @@ namespace AnikiHelper.Services.InGameOverlay
 
                     SetControlCenterChromeVisible(true);
 
-                    controllerFocusedButton = mediaSectionButton ?? firstButton;
+                    controllerFocusedButton = musicButton ?? firstButton;
                     useControllerFocusVisual = true;
                     FocusSelectedButtonWithoutTraversal();
                     UpdateAllButtonVisualStates();
@@ -6539,11 +6537,11 @@ namespace AnikiHelper.Services.InGameOverlay
 
             if (service.IsGameRunning)
             {
-                return new[] { returnButton, keyboardButton, achievementsSectionButton, friendsButton, mediaSectionButton, musicButton, uniPlaySongButton, audioSectionButton, quitButton }
+                return new[] { returnButton, keyboardButton, achievementsSectionButton, friendsButton, musicButton, uniPlaySongButton, audioSectionButton, quitButton }
                     .WhereButtonCanReceiveControllerFocus();
             }
 
-            return new[] { musicButton, uniPlaySongButton, audioSectionButton, friendsButton, mediaSectionButton, keyboardButton }
+            return new[] { musicButton, uniPlaySongButton, audioSectionButton, friendsButton, keyboardButton }
                 .WhereButtonCanReceiveControllerFocus();
         }
 
@@ -6634,7 +6632,7 @@ namespace AnikiHelper.Services.InGameOverlay
 
                 if (button == musicButton)
                 {
-                    service.OpenMusicPlayerWindow();
+                    service.OpenSpotifyFromOverlay();
                     return;
                 }
 

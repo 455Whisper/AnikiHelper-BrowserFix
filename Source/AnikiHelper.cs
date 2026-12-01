@@ -8710,6 +8710,12 @@ namespace AnikiHelper
                     return;
                 }
 
+                // Opened over the in-game overlay: the overlay owns the screen; leave Playnite alone.
+                if (inGameOverlayService?.IsOverlayVisible == true)
+                {
+                    return;
+                }
+
                 SetAnikiWindowOpenState(isOpen, "Spotify");
                 if (!isOpen && visualizerService?.IsOpen == true)
                 {
@@ -8756,6 +8762,16 @@ namespace AnikiHelper
                     }
                 },
                 OpenQuickAccessExtraFromOverlay);
+
+            // In-game overlay (Aniki Control Center): its "Spotify" entry opens this panel above it;
+            // while open the panel owns the controller, and closing it hands focus back.
+            if (inGameOverlayService != null && spotifyPanelService != null)
+            {
+                inGameOverlayService.OpenSpotifyPanel = onClosed => spotifyPanelService?.OpenOverOverlay(onClosed);
+                inGameOverlayService.PanelOverOverlay = () =>
+                    spotifyPanelService?.IsOpen == true && inGameOverlayService?.IsOverlayVisible == true;
+            }
+
             anikiWindowManager.SetOverlayOpenStateProvider(
                 () => inGameOverlayService?.IsOverlayOpenOrOpening == true);
             anikiWindowManager.SetWindowOpenBlockProvider(
