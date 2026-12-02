@@ -450,6 +450,15 @@ namespace AnikiHelper.Services.WebBrowser
 
         public void ProcessControllerInput(WebBrowserGamepadInputState state)
         {
+            // Playnite's keyboard is open over the page: it owns the controller until it closes
+            // (otherwise B/Select there would also close or click the browser behind it).
+            if (keyboardPromptOpen)
+            {
+                pointerController.SuspendInput();
+                ResetHomeStickState();
+                return;
+            }
+
             if (!IsControllerInputActive)
             {
                 pointerController.SuspendInput();
@@ -2179,17 +2188,54 @@ namespace AnikiHelper.Services.WebBrowser
         /// Opens Playnite's fullscreen keyboard over the browser and returns the text, or null
         /// when cancelled. The browser window steps aside while it's open (like the address bar).
         /// </summary>
+        private volatile bool keyboardPromptOpen;
+
         private string PromptWithPlayniteKeyboard(string caption, string initialText)
         {
             var host = windowHost;
             var wasVisible = host != null && host.IsVisible;
             pointerController.SuspendInput();
+            keyboardPromptOpen = true;
+            DispatcherTimer raise = null;
             try
             {
-                if (wasVisible)
+                // The browser stays on screen; the keyboard is lifted above it as soon as it
+                // appears. (SelectString runs a nested message loop, so this timer still ticks.)
+                raise = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(30) };
+                var ticks = 0;
+                raise.Tick += (s, e) =>
                 {
-                    host.Hide();
-                }
+                    if (++ticks > 100)
+                    {
+                        raise.Stop();
+                        return;
+                    }
+
+                    foreach (Window w in Application.Current.Windows)
+                    {
+                        if (w != host && w != Application.Current.MainWindow && w.IsVisible &&
+                            w.GetType().FullName == "Playnite.FullscreenApp.Windows.TextInputWindow")
+                        {
+                            raise.Stop();
+                            try
+                            {
+                                w.Topmost = true;
+                                w.Activate();
+                                var handle = new WindowInteropHelper(w).Handle;
+                                if (handle != IntPtr.Zero)
+                                {
+                                    SetForegroundWindow(handle);
+                                }
+                            }
+                            catch
+                            {
+                            }
+
+                            return;
+                        }
+                    }
+                };
+                raise.Start();
 
                 var result = api.Dialogs.SelectString(caption, caption, initialText ?? string.Empty);
                 return result != null && result.Result ? result.SelectedString : null;
@@ -2202,11 +2248,17 @@ namespace AnikiHelper.Services.WebBrowser
             }
             finally
             {
+                try { raise?.Stop(); } catch { }
+                keyboardPromptOpen = false;
                 try
                 {
                     if (wasVisible && windowHost != null)
                     {
-                        windowHost.Show();
+                        if (!windowHost.IsVisible)
+                        {
+                            windowHost.Show();
+                        }
+
                         BringBrowserToForeground();
                     }
                 }
@@ -2307,53 +2359,29 @@ namespace AnikiHelper.Services.WebBrowser
                 return;
             }
 
-            pointerController.SuspendInput();
-
-            var currentAddress = SafeGetCurrentAddress();
-            var wasVisible = host.IsVisible;
-
             try
             {
-                if (wasVisible)
+                var text = PromptWithPlayniteKeyboard(
+                    Loc("WebBrowser_AddressPrompt", "Enter a web address"),
+                    SafeGetCurrentAddress());
+                if (text == null)
                 {
-                    host.Hide();
+                    return;
                 }
 
-                var result = api.Dialogs.SelectString(
-                    Loc("WebBrowser_AddressPrompt", "Enter a web address"),
-                    Loc("WebBrowser_AddressPrompt", "Enter a web address"),
-                    currentAddress);
-
-                if (result != null && result.Result)
+                var normalized = NormalizeSearchOrAddress(text);
+                if (normalized == null)
                 {
-                    var normalized = NormalizeSearchOrAddress(result.SelectedString);
-                    if (normalized == null)
-                    {
-                        ShowInvalidAddressMessage();
-                    }
-                    else
-                    {
-                        NavigateCore(normalized);
-                    }
+                    ShowInvalidAddressMessage();
+                }
+                else
+                {
+                    NavigateCore(normalized);
                 }
             }
             catch (Exception ex)
             {
                 logger?.Warn(ex, "[AnikiHelper][WebBrowser] Address prompt failed.");
-            }
-            finally
-            {
-                try
-                {
-                    if (wasVisible && windowHost != null)
-                    {
-                        windowHost.Show();
-                        BringBrowserToForeground();
-                    }
-                }
-                catch
-                {
-                }
             }
         }
 
