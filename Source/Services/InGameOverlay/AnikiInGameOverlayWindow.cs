@@ -96,6 +96,7 @@ namespace AnikiHelper.Services.InGameOverlay
         private TextBlock achievementsProgressPanelValueText;
         private TextBlock footerTitleText;
         private TextBlock clockText;
+        private PerformanceCard performanceCard;
         private Image userAvatarImage;
         private TextBlock userNameText;
         private TextBlock userStatusText;
@@ -1158,6 +1159,27 @@ namespace AnikiHelper.Services.InGameOverlay
             Grid.SetRow(overlayButtonStack, 0);
             Grid.SetRowSpan(overlayButtonStack, 3);
             contentGrid.Children.Add(overlayButtonStack);
+
+            // CPU / GPU temperature + usage graph, under the menu buttons.
+            try
+            {
+                performanceCard = new PerformanceCard
+                {
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(6, 12, 6, 0)
+                };
+                Grid.SetRow(performanceCard, 2);
+                contentGrid.Children.Add(performanceCard);
+                IsVisibleChanged += (s, e) =>
+                {
+                    if ((bool)e.NewValue) performanceCard.Start(); else performanceCard.Stop();
+                };
+                Closed += (s, e) => performanceCard.Stop();
+            }
+            catch
+            {
+                performanceCard = null;
+            }
 
             returnButton = CreateButton(IconHome, Loc("LOCInGameOverlayPlaynite", "Playnite"), service.ReturnToPlaynite);
             keyboardButton = CreateButton(IconKeyboard, Loc("LOCInGameOverlayVirtualKeyboard", "Virtual Keyboard"), ShowVirtualKeyboard);

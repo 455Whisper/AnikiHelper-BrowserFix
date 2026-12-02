@@ -1631,7 +1631,10 @@ namespace AnikiHelper.Services.InGameOverlay
                     {
                         overlayOpenOrOpening = true;
                         var visibleWindow = overlayWindow;
-                        TryBringOverlayToForeground(visibleWindow, $"AlreadyVisible:{source}", focusOverlayButton: true);
+                        // Already open (it just didn't have focus): take focus without jumping
+                        // back to the first button, which made it look like a second menu opened.
+                        TryBringOverlayToForeground(visibleWindow, $"AlreadyVisible:{source}",
+                            focusOverlayButton: !visibleWindow.IsKeyboardFocusWithin);
                         QueueOverlayForegroundRecovery(visibleWindow, $"AlreadyVisible:{source}");
                         return;
                     }
@@ -1709,6 +1712,7 @@ namespace AnikiHelper.Services.InGameOverlay
                 }
 
                 OverlayDebugLog($"[OverlayInput] Ignored because overlay is not foreground. Button={button}");
+                LogIgnoredOverlayInput(button);
                 return;
             }
 
@@ -1727,6 +1731,46 @@ namespace AnikiHelper.Services.InGameOverlay
                     {
                     }
                 }), System.Windows.Threading.DispatcherPriority.Send);
+            }
+            catch
+            {
+            }
+        }
+
+        private DateTime lastIgnoredInputLogUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// Always logged (rate-limited): which window held the foreground while the overlay was
+        /// open but ignoring the controller, so "opens but doesn't react" can be traced.
+        /// </summary>
+        private void LogIgnoredOverlayInput(ControllerInput button)
+        {
+            try
+            {
+                if (DateTime.UtcNow - lastIgnoredInputLogUtc < TimeSpan.FromSeconds(2))
+                {
+                    return;
+                }
+
+                lastIgnoredInputLogUtc = DateTime.UtcNow;
+                var foreground = GetForegroundWindow();
+                var title = new StringBuilder(256);
+                GetWindowText(foreground, title, title.Capacity);
+                uint pid;
+                GetWindowThreadProcessId(foreground, out pid);
+                var processName = string.Empty;
+                try
+                {
+                    using (var process = System.Diagnostics.Process.GetProcessById((int)pid))
+                    {
+                        processName = process.ProcessName;
+                    }
+                }
+                catch
+                {
+                }
+
+                logger?.Info($"[AnikiHelper][Overlay] Controller input ignored (overlay not in front). Button={button}, Foreground='{title}' ({processName}), Handle={foreground}.");
             }
             catch
             {
@@ -2889,7 +2933,9 @@ namespace AnikiHelper.Services.InGameOverlay
                     var main = System.Windows.Application.Current?.MainWindow;
                     foreach (Window other in System.Windows.Application.Current.Windows)
                     {
-                        if (other == overlayWindow || other == main || !other.IsVisible)
+                        // Display-only windows (the Spotify now-playing card) never take input.
+                        if (other == overlayWindow || other == main || !other.IsVisible ||
+                            !other.IsHitTestVisible || !other.Focusable)
                         {
                             continue;
                         }

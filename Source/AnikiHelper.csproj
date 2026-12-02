@@ -112,6 +112,8 @@
     <Compile Include="Services\FirstSetup\AnikiFirstSetupModels.cs" />
     <Compile Include="Services\FirstSetup\AnikiFirstSetupViewModel.cs" />
     <Compile Include="Services\InGameOverlay\InGameOverlayService.cs" />
+    <Compile Include="Services\InGameOverlay\HardwareMonitor.cs" />
+    <Compile Include="Services\InGameOverlay\PerformanceCard.cs" />
     <Compile Include="Services\MediaGallery\AnikiMemoryGroup.cs" />
     <Compile Include="Services\SteamFriends\SteamFriendsGameImageResolver.cs" />
     <Compile Include="Services\Steam\SteamUpcomingGameItem.cs" />
