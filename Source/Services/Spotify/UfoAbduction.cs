@@ -61,6 +61,8 @@ namespace AnikiHelper.Services.Spotify
             public bool CardEffect;
             public double CardX, CardY, PxPerUnit = 1;
             public double FlameHue = 28;
+            public bool WaterTint;                      // recolour as water (waterfall) instead of fire
+            public double WaterHue = 211;
             public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
         }
 
@@ -262,6 +264,8 @@ namespace AnikiHelper.Services.Spotify
                     data.CardY = (double?)manifest["cardY"] ?? 0;
                     data.PxPerUnit = (double?)manifest["pxPerUnit"] ?? 1;
                     data.FlameHue = (double?)manifest["flameHue"] ?? 28;
+                    data.WaterTint = string.Equals((string)manifest["tint"], "water", StringComparison.OrdinalIgnoreCase);
+                    data.WaterHue = (double?)manifest["waterHue"] ?? 211;
                     var entrance = manifest["entrance"] as JObject;
                     if (entrance != null)
                     {
@@ -639,7 +643,9 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var frame = data.Frames[index];
-            frameImage.Source = data.CardEffect ? FlameColour(frame.Image) : UfoColour(frame.Image);
+            frameImage.Source = data.CardEffect
+                ? (data.WaterTint ? WaterColour(frame.Image) : FlameColour(frame.Image))
+                : UfoColour(frame.Image);
             frameImage.Width = frame.Image.PixelWidth;
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
@@ -762,6 +768,82 @@ namespace AnikiHelper.Services.Spotify
                         }
 
                         FromHsv(hue, Math.Min(1, satScale * (1 - 0.8 * Math.Pow(heat, 1.6))), Math.Min(1, (0.5 + 0.5 * heat) * dim), out r, out g, out b);
+                    }
+
+                    return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+                }).ToList();
+                result = BitmapSource.Create(source.PixelWidth, source.PixelHeight, 96, 96,
+                    PixelFormats.Indexed8, new BitmapPalette(colors), pixels, stride);
+                result.Freeze();
+            }
+            catch
+            {
+                result = source;
+            }
+
+            flameTinted[source] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// The waterfall in the card's colour: its own blue for blue cards, the card's hue (keeping the
+        /// water's light / dark bands) for other colours, silvery white for black / white / grey covers.
+        /// </summary>
+        private BitmapSource WaterColour(BitmapSource source)
+        {
+            if (source == null || source.Format != PixelFormats.Indexed8 || source.Palette == null)
+            {
+                return source;
+            }
+
+            BitmapSource result;
+            if (flameTinted.TryGetValue(source, out result))
+            {
+                return result;
+            }
+
+            bool white = !beamColor.HasValue;
+            double th = 0, ts = 0, tv = 0;
+            if (!white)
+            {
+                var a = beamColor.Value;
+                ToHsv(a.R / 255.0, a.G / 255.0, a.B / 255.0, out th, out ts, out tv);
+                white = ts < 0.15;
+                if (!white && ts > 0.3 && th >= 190 && th <= 235)
+                {
+                    flameTinted[source] = source; // already water-blue
+                    return source;
+                }
+            }
+
+            try
+            {
+                var stride = source.PixelWidth;
+                var pixels = new byte[stride * source.PixelHeight];
+                source.CopyPixels(pixels, stride, 0);
+                var satScale = Math.Max(0.6, Math.Min(1, ts / 0.85));
+                var colors = source.Palette.Colors.Select(c =>
+                {
+                    if (c.A == 0)
+                    {
+                        return c;
+                    }
+
+                    double h, sat, v, r, g, b;
+                    ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out sat, out v);
+                    if (white)
+                    {
+                        FromHsv(215, sat * 0.1, Math.Min(1, 0.5 + 0.5 * v * (1.15 - 0.5 * sat)), out r, out g, out b);
+                    }
+                    else
+                    {
+                        var hue = (th + (h - data.WaterHue) * 0.6) % 360;
+                        if (hue < 0)
+                        {
+                            hue += 360;
+                        }
+
+                        FromHsv(hue, Math.Min(1, sat * satScale), v, out r, out g, out b);
                     }
 
                     return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));

@@ -126,7 +126,7 @@ namespace AnikiHelper.Services.Spotify
             try
             {
                 var folder = System.IO.Path.GetDirectoryName(AbductionPath) ?? string.Empty;
-                foreach (var name in new[] { "ufo_alien.zip", "card_flames.zip" })
+                foreach (var name in new[] { "ufo_alien.zip", "card_flames.zip", "card_water.zip" })
                 {
                     var extra = System.IO.Path.Combine(folder, name);
                     if (System.IO.File.Exists(extra))
@@ -315,7 +315,7 @@ namespace AnikiHelper.Services.Spotify
                 return null; // one effect at a time
             }
 
-            // Each effect (cow, alien, flames) gets its own 1-in-10 slice of a single roll, so at most
+            // Each effect (cow, alien, flames, waterfall) gets its own 1-in-10 slice of a single roll, so at most
             // one plays per card. Loaded ahead of time (when the card is created); one that somehow
             // isn't ready yet sits this one out rather than pop in after the card. The flames come in
             // with the card (it flies in burning), so not on a song change while the card is up.
