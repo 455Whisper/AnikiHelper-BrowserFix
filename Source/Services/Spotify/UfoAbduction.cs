@@ -56,6 +56,11 @@ namespace AnikiHelper.Services.Spotify
             // 8-bit layer, so the beam can be recoloured with a palette swap.
             public readonly Dictionary<int, BeamLayer> Beams = new Dictionary<int, BeamLayer>();
             public double BeamHue = 197;
+
+            // Card effects (the flames): drawn around the card itself instead of standing on it.
+            public bool CardEffect;
+            public double CardX, CardY, PxPerUnit = 1;
+            public double FlameHue = 28;
         }
 
         private sealed class BeamLayer
@@ -79,6 +84,7 @@ namespace AnikiHelper.Services.Spotify
         private bool beamColorSet;
         private bool ufoGreen;        // yellow beam: the (yellow) UFO turns green so it stands out
         private readonly Dictionary<BitmapSource, BitmapSource> greenUfo = new Dictionary<BitmapSource, BitmapSource>();
+        private readonly Dictionary<BitmapSource, BitmapSource> flameTinted = new Dictionary<BitmapSource, BitmapSource>();
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -112,6 +118,26 @@ namespace AnikiHelper.Services.Spotify
                 Data data;
                 return Cache.TryGetValue(zipPath, out data) ? data : null;
             }
+        }
+
+        /// <summary>
+        /// For card effects (flames around the card): where the card's top-left is in the animation and
+        /// how many animation pixels make one card unit. False for the cow / alien.
+        /// </summary>
+        public static bool CardPlacement(string zipPath, out double cardX, out double cardY, out double pxPerUnit)
+        {
+            var data = Cached(zipPath);
+            cardX = cardY = 0;
+            pxPerUnit = 1;
+            if (data == null || !data.CardEffect)
+            {
+                return false;
+            }
+
+            cardX = data.CardX;
+            cardY = data.CardY;
+            pxPerUnit = data.PxPerUnit > 0 ? data.PxPerUnit : 1;
+            return true;
         }
 
         /// <summary>True once that animation file is loaded, so it can start instantly.</summary>
@@ -217,6 +243,15 @@ namespace AnikiHelper.Services.Spotify
                 if (manifest["beamHue"] != null)
                 {
                     data.BeamHue = (double)manifest["beamHue"];
+                }
+
+                if (string.Equals((string)manifest["kind"], "cardFlame", StringComparison.OrdinalIgnoreCase))
+                {
+                    data.CardEffect = true;
+                    data.CardX = (double?)manifest["cardX"] ?? 0;
+                    data.CardY = (double?)manifest["cardY"] ?? 0;
+                    data.PxPerUnit = (double?)manifest["pxPerUnit"] ?? 1;
+                    data.FlameHue = (double?)manifest["flameHue"] ?? 28;
                 }
 
                 var beams = manifest["beamLayers"] as JObject;
@@ -386,6 +421,7 @@ namespace AnikiHelper.Services.Spotify
             layer.Children.Clear();
             tinted.Clear();
             greenUfo.Clear();
+            flameTinted.Clear();
         }
 
         /// <summary>Call every rendered frame while playing.</summary>
@@ -537,6 +573,7 @@ namespace AnikiHelper.Services.Spotify
             beamColorSet = true;
             beamColor = accent;
             tinted.Clear();
+            flameTinted.Clear();
 
             var wasGreen = ufoGreen;
             ufoGreen = false;
@@ -545,7 +582,7 @@ namespace AnikiHelper.Services.Spotify
                 double h, sat, v;
                 var a = accent.Value;
                 ToHsv(a.R / 255.0, a.G / 255.0, a.B / 255.0, out h, out sat, out v);
-                ufoGreen = sat > 0.3 && h >= 42 && h <= 72;
+                ufoGreen = sat > 0.3 && h >= 42 && h <= 72 && !(data?.CardEffect ?? false);
             }
 
             if (wasGreen != ufoGreen && data?.Ufo != null)
@@ -586,7 +623,7 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var frame = data.Frames[index];
-            frameImage.Source = UfoColour(frame.Image);
+            frameImage.Source = data.CardEffect ? FlameColour(frame.Image) : UfoColour(frame.Image);
             frameImage.Width = frame.Image.PixelWidth;
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
@@ -642,6 +679,85 @@ namespace AnikiHelper.Services.Spotify
 
             greenUfo[source] = green;
             return green;
+        }
+
+        /// <summary>
+        /// Flames in the card's colour: the 🔥 palette for warm colours (red / orange / amber), the
+        /// card's own hue (keeping the flame's light-to-dark shading) for any other colour, and shades
+        /// of white for black / white / grey covers.
+        /// </summary>
+        private BitmapSource FlameColour(BitmapSource source)
+        {
+            if (source == null || source.Format != PixelFormats.Indexed8 || source.Palette == null)
+            {
+                return source;
+            }
+
+            BitmapSource result;
+            if (flameTinted.TryGetValue(source, out result))
+            {
+                return result;
+            }
+
+            bool white = !beamColor.HasValue;
+            double th = 0, ts = 0, tv = 0;
+            if (!white)
+            {
+                var a = beamColor.Value;
+                ToHsv(a.R / 255.0, a.G / 255.0, a.B / 255.0, out th, out ts, out tv);
+                white = ts < 0.15;
+                if (!white && ts > 0.3 && (th <= 48 || th >= 340))
+                {
+                    flameTinted[source] = source; // already fire-coloured
+                    return source;
+                }
+            }
+
+            try
+            {
+                var stride = source.PixelWidth;
+                var pixels = new byte[stride * source.PixelHeight];
+                source.CopyPixels(pixels, stride, 0);
+                var satScale = Math.Max(0.6, Math.Min(1, ts / 0.85));
+                var colors = source.Palette.Colors.Select(c =>
+                {
+                    if (c.A == 0)
+                    {
+                        return c;
+                    }
+
+                    double h, sat, v, r, g, b;
+                    ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out sat, out v);
+                    if (white)
+                    {
+                        // shades of white: hot core pure white, cooler edges soft grey
+                        var lum = 0.58 + 0.42 * Math.Pow(v * (1 - 0.55 * sat) + 0.55 * sat * v, 0.8);
+                        FromHsv(230, sat * 0.05, Math.Min(1, lum), out r, out g, out b);
+                    }
+                    else
+                    {
+                        var hue = (th + (h - data.FlameHue) * 0.5) % 360;
+                        if (hue < 0)
+                        {
+                            hue += 360;
+                        }
+
+                        FromHsv(hue, Math.Min(1, sat * satScale), v, out r, out g, out b);
+                    }
+
+                    return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+                }).ToList();
+                result = BitmapSource.Create(source.PixelWidth, source.PixelHeight, 96, 96,
+                    PixelFormats.Indexed8, new BitmapPalette(colors), pixels, stride);
+                result.Freeze();
+            }
+            catch
+            {
+                result = source;
+            }
+
+            flameTinted[source] = result;
+            return result;
         }
 
         private BitmapSource Tinted(int index, BeamLayer beam)

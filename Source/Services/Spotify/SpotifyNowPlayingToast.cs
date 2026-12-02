@@ -125,10 +125,14 @@ namespace AnikiHelper.Services.Spotify
             paths.Add(AbductionPath);
             try
             {
-                var alien = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(AbductionPath) ?? string.Empty, "ufo_alien.zip");
-                if (System.IO.File.Exists(alien))
+                var folder = System.IO.Path.GetDirectoryName(AbductionPath) ?? string.Empty;
+                foreach (var name in new[] { "ufo_alien.zip", "card_flames.zip" })
                 {
-                    paths.Add(alien);
+                    var extra = System.IO.Path.Combine(folder, name);
+                    if (System.IO.File.Exists(extra))
+                    {
+                        paths.Add(extra);
+                    }
                 }
             }
             catch
@@ -339,9 +343,23 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                // Cow stands on the card's top edge, a little right of the middle.
-                Canvas.SetLeft(abductionLayer, CardWidth * 0.62 - feet.Value.X * AbductionScale);
-                Canvas.SetTop(abductionLayer, 1 - feet.Value.Y * AbductionScale);
+                double cardX, cardY, pxPerUnit;
+                var scale = abductionLayer.RenderTransform as ScaleTransform;
+                if (UfoAbduction.CardPlacement(zipPath, out cardX, out cardY, out pxPerUnit))
+                {
+                    // Flames: the animation is drawn around the card, lined up with its corners.
+                    var s = 1.0 / pxPerUnit;
+                    if (scale != null) { scale.ScaleX = s; scale.ScaleY = s; }
+                    Canvas.SetLeft(abductionLayer, -cardX * s);
+                    Canvas.SetTop(abductionLayer, -cardY * s);
+                }
+                else
+                {
+                    // Cow / alien stands on the card's top edge, a little right of the middle.
+                    if (scale != null) { scale.ScaleX = AbductionScale; scale.ScaleY = AbductionScale; }
+                    Canvas.SetLeft(abductionLayer, CardWidth * 0.62 - feet.Value.X * AbductionScale);
+                    Canvas.SetTop(abductionLayer, 1 - feet.Value.Y * AbductionScale);
+                }
 
                 // Where that is on screen, so the UFO can fly in from past the screen edge.
                 double originX = 0, originY = 0, unitsToScreen = 0;
