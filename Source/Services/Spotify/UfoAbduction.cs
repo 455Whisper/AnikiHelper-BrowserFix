@@ -14,9 +14,10 @@ using System.Windows.Media.Imaging;
 namespace AnikiHelper.Services.Spotify
 {
     /// <summary>
-    /// The occasional UFO-abducts-a-cow animation that plays on top of the visualizer's
-    /// now-playing card. Frames come from ufo_abduction.zip in the Spotify data folder (kept out of
-    /// the repo): PNG frames + manifest.json with each frame's offset and duration.
+    /// The occasional UFO-abducts-a-cow (or an alien on a smoke break) animation that plays on top
+    /// of the visualizer's now-playing card. Frames come from ufo_abduction.zip / ufo_alien.zip in
+    /// the Spotify data folder (kept out of the repo): PNG frames + manifest.json with each frame's
+    /// offset and duration.
     ///
     /// The GIF's own entry happens at the GIF's edge (mid-screen here), so that part is replaced:
     /// the UFO sprite flies in a straight line from past the screen edge at the GIF's entry speed
@@ -68,9 +69,10 @@ namespace AnikiHelper.Services.Spotify
             public double Y;
         }
 
-        private static Data cached;
-        private static string cachedPath;
-        private static Task<bool> loading;
+        // Loaded animations by zip path (the cow, the alien, ...).
+        private static readonly object CacheLock = new object();
+        private static readonly Dictionary<string, Data> Cache = new Dictionary<string, Data>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Task<bool>> Loading = new Dictionary<string, Task<bool>>(StringComparer.OrdinalIgnoreCase);
         private readonly Image beamImage = new Image { IsHitTestVisible = false };
         private readonly Dictionary<int, BitmapSource> tinted = new Dictionary<int, BitmapSource>();
         private Color? beamColor;     // null = mint green
@@ -98,11 +100,29 @@ namespace AnikiHelper.Services.Spotify
 
         public double RemainingMs => clock == null ? 0 : Math.Max(0, totalMs - clock.Elapsed.TotalMilliseconds);
 
-        /// <summary>True once the animation file is loaded, so it can start instantly.</summary>
-        public static bool IsReady => cached != null;
+        private static Data Cached(string zipPath)
+        {
+            if (string.IsNullOrEmpty(zipPath))
+            {
+                return null;
+            }
 
-        /// <summary>Where the cow's feet are in the animation (to stand it on the card).</summary>
-        public static Point? CowFeet => cached == null ? (Point?)null : new Point(cached.CowFeetX, cached.CowFeetY);
+            lock (CacheLock)
+            {
+                Data data;
+                return Cache.TryGetValue(zipPath, out data) ? data : null;
+            }
+        }
+
+        /// <summary>True once that animation file is loaded, so it can start instantly.</summary>
+        public static bool IsReady(string zipPath) => Cached(zipPath) != null;
+
+        /// <summary>Where the cow's (or alien's) feet are in that animation (to stand it on the card).</summary>
+        public static Point? CowFeet(string zipPath)
+        {
+            var data = Cached(zipPath);
+            return data == null ? (Point?)null : new Point(data.CowFeetX, data.CowFeetY);
+        }
 
         /// <param name="layer">Canvas the animation is drawn in (scaled/positioned by the caller).</param>
         public UfoAbduction(Canvas layer)
@@ -119,7 +139,7 @@ namespace AnikiHelper.Services.Spotify
         /// <summary>Loads the animation in the background (once). True when it's ready.</summary>
         public static Task<bool> PrepareAsync(string zipPath)
         {
-            if (cached != null && string.Equals(cachedPath, zipPath, StringComparison.OrdinalIgnoreCase))
+            if (Cached(zipPath) != null)
             {
                 return Task.FromResult(true);
             }
@@ -129,25 +149,39 @@ namespace AnikiHelper.Services.Spotify
                 return Task.FromResult(false);
             }
 
-            if (loading == null || !string.Equals(cachedPath, zipPath, StringComparison.OrdinalIgnoreCase))
+            lock (CacheLock)
             {
-                cachedPath = zipPath;
-                loading = Task.Run(() =>
+                Task<bool> task;
+                if (Loading.TryGetValue(zipPath, out task))
+                {
+                    return task;
+                }
+
+                task = Task.Run(() =>
                 {
                     try
                     {
-                        cached = Load(zipPath);
+                        var data = Load(zipPath);
+                        lock (CacheLock)
+                        {
+                            Cache[zipPath] = data;
+                        }
+
                         return true;
                     }
                     catch
                     {
-                        loading = null; // try again later (file fixed / replaced)
+                        lock (CacheLock)
+                        {
+                            Loading.Remove(zipPath); // try again later (file fixed / replaced)
+                        }
+
                         return false;
                     }
                 });
+                Loading[zipPath] = task;
+                return task;
             }
-
-            return loading;
         }
 
         private static Data Load(string zipPath)
@@ -286,9 +320,9 @@ namespace AnikiHelper.Services.Spotify
         /// where the layer's top-left is on screen; <paramref name="unitsToScreen"/>: size of one
         /// animation pixel there. Used to start the UFO just past the screen edge.
         /// </summary>
-        public bool Play(double originX, double originY, double unitsToScreen)
+        public bool Play(string zipPath, double originX, double originY, double unitsToScreen)
         {
-            data = cached;
+            data = Cached(zipPath);
             if (data == null || data.Sequence.Count == 0)
             {
                 return false;

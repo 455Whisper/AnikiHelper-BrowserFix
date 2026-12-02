@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -110,6 +112,39 @@ namespace AnikiHelper.Services.Spotify
         private static readonly Random AbductionRandom = new Random();
         private Canvas abductionLayer;
         private UfoAbduction abduction;
+
+        /// <summary>The animation files that exist: ufo_abduction.zip (cow) and ufo_alien.zip next to it.</summary>
+        private List<string> AbductionPaths()
+        {
+            var paths = new List<string>();
+            if (string.IsNullOrEmpty(AbductionPath))
+            {
+                return paths;
+            }
+
+            paths.Add(AbductionPath);
+            try
+            {
+                var alien = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(AbductionPath) ?? string.Empty, "ufo_alien.zip");
+                if (System.IO.File.Exists(alien))
+                {
+                    paths.Add(alien);
+                }
+            }
+            catch
+            {
+            }
+
+            return paths;
+        }
+
+        private void PrepareAbductions()
+        {
+            foreach (var path in AbductionPaths())
+            {
+                UfoAbduction.PrepareAsync(path);
+            }
+        }
 
         /// <summary>Size of the card when drawn inside <see cref="EmbedHost"/> (1 = normal).</summary>
         public double EmbedScale { get; set; } = 1;
@@ -261,11 +296,12 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
-            // Loaded ahead of time (when the card is created); if it somehow isn't ready yet,
-            // skip this one rather than have the cow pop in after the card.
-            if (!UfoAbduction.IsReady)
+            // Loaded ahead of time (when the card is created); if one somehow isn't ready yet,
+            // it sits this one out rather than have the cow / alien pop in after the card.
+            PrepareAbductions();
+            var ready = AbductionPaths().Where(UfoAbduction.IsReady).ToList();
+            if (ready.Count == 0)
             {
-                UfoAbduction.PrepareAsync(AbductionPath);
                 return;
             }
 
@@ -274,7 +310,7 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
-            StartAbduction();
+            StartAbduction(ready[AbductionRandom.Next(ready.Count)]);
             if (fadeIn && abduction != null && abduction.IsPlaying)
             {
                 abductionLayer.BeginAnimation(UIElement.OpacityProperty,
@@ -287,11 +323,11 @@ namespace AnikiHelper.Services.Spotify
             }
         }
 
-        private void StartAbduction()
+        private void StartAbduction(string zipPath)
         {
             try
             {
-                var feet = UfoAbduction.CowFeet;
+                var feet = UfoAbduction.CowFeet(zipPath);
                 if (card == null || !SurfaceVisible || abductionLayer == null || !feet.HasValue)
                 {
                     return;
@@ -326,7 +362,7 @@ namespace AnikiHelper.Services.Spotify
                 {
                 }
 
-                if (!abduction.Play(originX, originY, unitsToScreen))
+                if (!abduction.Play(zipPath, originX, originY, unitsToScreen))
                 {
                     return;
                 }
@@ -544,8 +580,8 @@ namespace AnikiHelper.Services.Spotify
                     Panel.SetZIndex(anchor, 50);
                     cardGrid.Children.Add(anchor);
 
-                    // Load it now so it can start the moment a card pops up.
-                    UfoAbduction.PrepareAsync(AbductionPath);
+                    // Load them now so one can start the moment a card pops up.
+                    PrepareAbductions();
                 }
 
                 Panel.SetZIndex(card, 1000);
