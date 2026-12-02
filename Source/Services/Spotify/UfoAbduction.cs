@@ -51,11 +51,15 @@ namespace AnikiHelper.Services.Spotify
             public readonly List<KeyValuePair<int, double>> Idle = new List<KeyValuePair<int, double>>();
             public readonly List<KeyValuePair<double, int>> CowFrames = new List<KeyValuePair<double, int>>();
             public int IdleFallback;
+            // Frame index -> same frame with a green beam instead of blue.
+            public readonly Dictionary<int, int> GreenBeam = new Dictionary<int, int>();
         }
 
         private static Data cached;
         private static string cachedPath;
         private static Task<bool> loading;
+        private static readonly Random Coin = new Random();
+        private bool greenBeam;
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -159,6 +163,19 @@ namespace AnikiHelper.Services.Spotify
 
                 data.SequenceMs = data.Sequence.Sum(s => s.Value);
 
+                var green = manifest["greenBeamFrames"] as JObject;
+                if (green != null)
+                {
+                    foreach (var pair in green)
+                    {
+                        int from;
+                        if (int.TryParse(pair.Key, out from))
+                        {
+                            data.GreenBeam[from] = (int)pair.Value;
+                        }
+                    }
+                }
+
                 var fly = manifest["flyIn"] as JObject;
                 var path = fly?["path"] as JArray;
                 if (fly != null && path != null && path.Count > 1)
@@ -248,6 +265,13 @@ namespace AnikiHelper.Services.Spotify
             }
 
             flyMs = hasPath ? leadInMs + data.PathMs : 0;
+
+            // Equal chance of a blue or a green beam.
+            lock (Coin)
+            {
+                greenBeam = data.GreenBeam.Count > 0 && Coin.Next(2) == 1;
+            }
+
             totalMs = data.SequenceMs + flyMs;
 
             layer.Children.Clear();
@@ -425,6 +449,12 @@ namespace AnikiHelper.Services.Spotify
 
         private void ShowFrame(int index)
         {
+            int green;
+            if (greenBeam && data.GreenBeam.TryGetValue(index, out green))
+            {
+                index = green;
+            }
+
             if (index == shownFrame || index < 0 || index >= data.Frames.Count)
             {
                 return;
