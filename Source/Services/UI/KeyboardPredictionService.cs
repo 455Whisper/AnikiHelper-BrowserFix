@@ -192,7 +192,9 @@ namespace AnikiHelper.Services.UI
                 window.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler(OnKey), true);
                 window.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler(OnPreviewKey), true);
                 window.AddHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(OnFocus), true);
-                window.Closing += (s, e) => OnClosing();
+                window.Closing += (s, e) => { StopBackspaceRepeat(); StopMouseGate(); OnClosing(); };
+                window.Deactivated += (s, e) => StopBackspaceRepeat();
+                StartMouseGate();
                 Refresh();
             }
 
@@ -653,9 +655,15 @@ namespace AnikiHelper.Services.UI
 
             private bool IsTriggerLeft(KeyEventArgs e)
             {
+                return ControllerButton(e) == "TriggerLeft";
+            }
+
+            /// <summary>Playnite's controller events carry the pad button; null for real keys.</summary>
+            private static string ControllerButton(KeyEventArgs e)
+            {
                 if (e.GetType().Name != "GameControllerInputEventArgs")
                 {
-                    return false;
+                    return null;
                 }
 
                 try
@@ -665,18 +673,127 @@ namespace AnikiHelper.Services.UI
                         controllerButtonProp = e.GetType().GetProperty("Button");
                     }
 
-                    var v = controllerButtonProp?.GetValue(e);
-                    return v != null && v.ToString() == "TriggerLeft";
+                    return controllerButtonProp?.GetValue(e)?.ToString();
                 }
                 catch
                 {
-                    return false;
+                    return null;
                 }
             }
+
+            private static bool IsDown(KeyEventArgs e)
+            {
+                return e.RoutedEvent == UIElement.KeyDownEvent || e.RoutedEvent == Keyboard.KeyDownEvent ||
+                       e.RoutedEvent == UIElement.PreviewKeyDownEvent || e.RoutedEvent == Keyboard.PreviewKeyDownEvent;
+            }
+
+            // ----- hold X: keep deleting (Playnite only deletes once per press) -----
+            private DispatcherTimer backspaceRepeat;
+
+            private void StartBackspaceRepeat()
+            {
+                if (backspaceRepeat == null)
+                {
+                    backspaceRepeat = new DispatcherTimer(DispatcherPriority.Input);
+                    backspaceRepeat.Tick += (s, e) =>
+                    {
+                        backspaceRepeat.Interval = TimeSpan.FromMilliseconds(55);
+                        var text = textBox.Text ?? string.Empty;
+                        if (text.Length == 0)
+                        {
+                            StopBackspaceRepeat();
+                            return;
+                        }
+
+                        textBox.Text = text.Substring(0, text.Length - 1);
+                        textBox.CaretIndex = textBox.Text.Length;
+                    };
+                }
+
+                backspaceRepeat.Stop();
+                backspaceRepeat.Interval = TimeSpan.FromMilliseconds(420); // the press itself already deleted one
+                backspaceRepeat.Start();
+            }
+
+            private void StopBackspaceRepeat()
+            {
+                backspaceRepeat?.Stop();
+            }
+
+            // ----- mouse gate: keys only react to the mouse after it really moves -----
+            // A parked (or auto-hidden) pointer sat over a key and lit it up, so it looked like
+            // two keys were selected. Hit-testing is off until the mouse moves, and goes off again
+            // after 5 s without movement or on any controller/keyboard press.
+            private DispatcherTimer mouseGate;
+            private CursorPoint mouseLast;
+            private DateTime mouseMoveUtc = DateTime.MinValue;
+            private bool mouseActive = true;
+
+            private void StartMouseGate()
+            {
+                GetCursorPos(out mouseLast);
+                SetMouseActive(false);
+                mouseGate = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(100) };
+                mouseGate.Tick += (s, e) =>
+                {
+                    CursorPoint p;
+                    if (!GetCursorPos(out p))
+                    {
+                        return;
+                    }
+
+                    if (p.X != mouseLast.X || p.Y != mouseLast.Y)
+                    {
+                        mouseLast = p;
+                        mouseMoveUtc = DateTime.UtcNow;
+                        SetMouseActive(true);
+                    }
+                    else if (mouseActive && DateTime.UtcNow - mouseMoveUtc > TimeSpan.FromSeconds(5))
+                    {
+                        SetMouseActive(false);
+                    }
+                };
+                mouseGate.Start();
+            }
+
+            private void StopMouseGate()
+            {
+                mouseGate?.Stop();
+            }
+
+            private void SetMouseActive(bool active)
+            {
+                if (mouseActive == active)
+                {
+                    return;
+                }
+
+                mouseActive = active;
+                var root = window.Content as UIElement;
+                if (root != null)
+                {
+                    root.IsHitTestVisible = active;
+                }
+            }
+
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+            private struct CursorPoint
+            {
+                public int X;
+                public int Y;
+            }
+
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            private static extern bool GetCursorPos(out CursorPoint point);
 
             // Real/emulated keyboard: Playnite also turns LT into Page Up.
             private void OnPreviewKey(object sender, KeyEventArgs e)
             {
+                if (IsDown(e))
+                {
+                    SetMouseActive(false);
+                }
+
                 if (e.Key == Key.PageUp && !(e.GetType().Name == "GameControllerInputEventArgs"))
                 {
                     if (e.RoutedEvent == UIElement.PreviewKeyDownEvent || e.RoutedEvent == Keyboard.PreviewKeyDownEvent)
@@ -694,6 +811,18 @@ namespace AnikiHelper.Services.UI
 
             private void OnKey(object sender, KeyEventArgs e)
             {
+                var button = ControllerButton(e);
+                if (button != null && IsDown(e))
+                {
+                    SetMouseActive(false);
+                }
+
+                if (button == "X")
+                {
+                    if (IsDown(e)) StartBackspaceRepeat(); else StopBackspaceRepeat();
+                    return;
+                }
+
                 if (!IsTriggerLeft(e))
                 {
                     return;
