@@ -16,8 +16,12 @@ namespace AnikiHelper.Services.Spotify
     /// <summary>
     /// The occasional UFO-abducts-a-cow animation that plays on top of the visualizer's
     /// now-playing card. Frames come from ufo_abduction.zip in the Spotify data folder (kept out of
-    /// the repo): PNG frames + manifest.json with each frame's offset and duration, plus a UFO
-    /// sprite that swoops in from off-screen before the abduction frames take over.
+    /// the repo): PNG frames + manifest.json with each frame's offset and duration.
+    ///
+    /// The GIF's own entry happens at the GIF's edge (mid-screen here), so that part is replaced:
+    /// the UFO sprite flies in a straight line from past the screen edge at the GIF's entry speed
+    /// and angle, then follows the GIF's own entry path and banking (measured from its frames)
+    /// into the frame where the GIF takes over again, at the same speed.
     /// </summary>
     internal sealed class UfoAbduction
     {
@@ -34,20 +38,24 @@ namespace AnikiHelper.Services.Spotify
             public double Height;
             public double CowFeetX;
             public double CowFeetY;
-            public List<Frame> Frames = new List<Frame>();
-            public List<KeyValuePair<int, double>> Sequence = new List<KeyValuePair<int, double>>();
+            public readonly List<Frame> Frames = new List<Frame>();
+            public readonly List<KeyValuePair<int, double>> Sequence = new List<KeyValuePair<int, double>>();
+            public double SequenceMs;
+
             public int FlyAt = -1;
-            public int FlyBackground;
-            public double FlyMs;
             public BitmapSource Ufo;
-            public double UfoX, UfoY, FromX, FromY, FromAngle;
-            public double EndVX, EndVY; // the UFO's speed (px per ms) in the frame it hands over to
-            public double TotalMs;
+            public double UfoX, UfoY;
+            public double[] PathT, PathX, PathY, PathA; // ms, offset from hand-over spot, tilt (deg, clockwise)
+            public double PathMs;
+            public double EntryVX, EntryVY;             // px per ms where the path starts
+            public readonly List<KeyValuePair<int, double>> Idle = new List<KeyValuePair<int, double>>();
+            public readonly List<KeyValuePair<double, int>> CowFrames = new List<KeyValuePair<double, int>>();
+            public int IdleFallback;
         }
 
         private static Data cached;
         private static string cachedPath;
-        private static Task<Data> loading;
+        private static Task<bool> loading;
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -57,14 +65,23 @@ namespace AnikiHelper.Services.Spotify
         private Data data;
         private Stopwatch clock;
         private int shownFrame = -2;
+        private double leadInMs;
+        private double flyMs;
+        private double totalMs;
 
         public event Action Finished;
 
         public bool IsPlaying => clock != null;
 
-        public double DurationMs => data?.TotalMs ?? 0;
+        public double DurationMs => totalMs;
 
-        public double RemainingMs => clock == null || data == null ? 0 : Math.Max(0, data.TotalMs - clock.Elapsed.TotalMilliseconds);
+        public double RemainingMs => clock == null ? 0 : Math.Max(0, totalMs - clock.Elapsed.TotalMilliseconds);
+
+        /// <summary>True once the animation file is loaded, so it can start instantly.</summary>
+        public static bool IsReady => cached != null;
+
+        /// <summary>Where the cow's feet are in the animation (to stand it on the card).</summary>
+        public static Point? CowFeet => cached == null ? (Point?)null : new Point(cached.CowFeetX, cached.CowFeetY);
 
         /// <param name="layer">Canvas the animation is drawn in (scaled/positioned by the caller).</param>
         public UfoAbduction(Canvas layer)
@@ -78,10 +95,7 @@ namespace AnikiHelper.Services.Spotify
             ufoImage.RenderTransform = group;
         }
 
-        /// <summary>Where the cow's feet are in the animation (to stand it on the card).</summary>
-        public static Point? CowFeet => cached == null ? (Point?)null : new Point(cached.CowFeetX, cached.CowFeetY);
-
-        /// <summary>Loads (once, in the background) and returns the animation, or null.</summary>
+        /// <summary>Loads the animation in the background (once). True when it's ready.</summary>
         public static Task<bool> PrepareAsync(string zipPath)
         {
             if (cached != null && string.Equals(cachedPath, zipPath, StringComparison.OrdinalIgnoreCase))
@@ -97,20 +111,22 @@ namespace AnikiHelper.Services.Spotify
             if (loading == null || !string.Equals(cachedPath, zipPath, StringComparison.OrdinalIgnoreCase))
             {
                 cachedPath = zipPath;
-                loading = Task.Run(() => Load(zipPath));
+                loading = Task.Run(() =>
+                {
+                    try
+                    {
+                        cached = Load(zipPath);
+                        return true;
+                    }
+                    catch
+                    {
+                        loading = null; // try again later (file fixed / replaced)
+                        return false;
+                    }
+                });
             }
 
-            return loading.ContinueWith(t =>
-            {
-                if (t.Status == TaskStatus.RanToCompletion && t.Result != null)
-                {
-                    cached = t.Result;
-                    return true;
-                }
-
-                loading = null; // try again next time (file fixed / replaced)
-                return false;
-            });
+            return loading;
         }
 
         private static Data Load(string zipPath)
@@ -141,23 +157,44 @@ namespace AnikiHelper.Services.Spotify
                     data.Sequence.Add(new KeyValuePair<int, double>((int)step[0], Math.Max(20, (double)step[1])));
                 }
 
+                data.SequenceMs = data.Sequence.Sum(s => s.Value);
+
                 var fly = manifest["flyIn"] as JObject;
-                if (fly != null)
+                var path = fly?["path"] as JArray;
+                if (fly != null && path != null && path.Count > 1)
                 {
                     data.FlyAt = (int)fly["atSequence"];
-                    data.FlyBackground = (int)fly["backgroundFrame"];
-                    data.FlyMs = (double)fly["durationMs"];
+                    data.IdleFallback = (int)fly["backgroundFrame"];
                     data.Ufo = ReadImage(archive, (string)fly["sprite"]);
                     data.UfoX = (double)fly["x"];
                     data.UfoY = (double)fly["y"];
-                    data.FromX = (double)fly["fromX"];
-                    data.FromY = (double)fly["fromY"];
-                    data.FromAngle = fly["fromAngle"] != null ? (double)fly["fromAngle"] : 0;
-                    data.EndVX = fly["endVX"] != null ? (double)fly["endVX"] : 0;
-                    data.EndVY = fly["endVY"] != null ? (double)fly["endVY"] : 0;
+                    data.PathT = path.Select(v => (double)v[0]).ToArray();
+                    data.PathX = path.Select(v => (double)v[1]).ToArray();
+                    data.PathY = path.Select(v => (double)v[2]).ToArray();
+                    data.PathA = path.Select(v => (double)v[3]).ToArray();
+                    data.PathMs = data.PathT[data.PathT.Length - 1];
+                    data.EntryVX = (double)fly["entryVX"];
+                    data.EntryVY = (double)fly["entryVY"];
+
+                    var idle = fly["idle"] as JArray;
+                    if (idle != null)
+                    {
+                        foreach (JArray step in idle)
+                        {
+                            data.Idle.Add(new KeyValuePair<int, double>((int)step[0], Math.Max(20, (double)step[1])));
+                        }
+                    }
+
+                    var cows = fly["cowFrames"] as JArray;
+                    if (cows != null)
+                    {
+                        foreach (JArray step in cows)
+                        {
+                            data.CowFrames.Add(new KeyValuePair<double, int>((double)step[0], (int)step[1]));
+                        }
+                    }
                 }
 
-                data.TotalMs = data.Sequence.Sum(s => s.Value) + (data.FlyAt >= 0 ? data.FlyMs : 0);
                 return data;
             }
         }
@@ -185,14 +222,10 @@ namespace AnikiHelper.Services.Spotify
             }
         }
 
-        private double flyFromX;
-        private double flyFromY;
-
         /// <summary>
-        /// Starts playing (the data must be prepared). Returns false if it can't.
-        /// <paramref name="originX"/>/<paramref name="originY"/>: where the layer's top-left sits on
-        /// screen, and <paramref name="unitsToScreen"/> how big one animation pixel is there, so
-        /// the UFO's swoop can start fully off-screen whatever size it's drawn at.
+        /// Starts playing (the data must be loaded). <paramref name="originX"/>/<paramref name="originY"/>:
+        /// where the layer's top-left is on screen; <paramref name="unitsToScreen"/>: size of one
+        /// animation pixel there. Used to start the UFO just past the screen edge.
         /// </summary>
         public bool Play(double originX, double originY, double unitsToScreen)
         {
@@ -202,26 +235,29 @@ namespace AnikiHelper.Services.Spotify
                 return false;
             }
 
-            flyFromX = data.FromX;
-            flyFromY = data.FromY;
-            if (data.Ufo != null && unitsToScreen > 0 && data.FromX < 0 && data.FromY < 0)
+            // Straight lead-in at the GIF's entry speed/angle, long enough to start off-screen
+            // (past either the left or the top edge).
+            leadInMs = 0;
+            var hasPath = data.FlyAt >= 0 && data.PathX != null && data.Ufo != null;
+            if (hasPath && unitsToScreen > 0 && data.EntryVX > 0 && data.EntryVY > 0)
             {
-                // Distance (in animation pixels) to get the whole UFO past the left / top edge.
-                var needX = originX / unitsToScreen + data.UfoX + data.Ufo.PixelWidth + 40;
-                var needY = originY / unitsToScreen + data.UfoY + data.Ufo.PixelHeight + 40;
-                var stretch = Math.Max(1, Math.Max(needX / -data.FromX, needY / -data.FromY));
-                flyFromX = data.FromX * stretch;
-                flyFromY = data.FromY * stretch;
+                var needX = originX / unitsToScreen + data.UfoX + data.Ufo.PixelWidth + data.PathX[0] + 30;
+                var needY = originY / unitsToScreen + data.UfoY + data.Ufo.PixelHeight + data.PathY[0] + 30;
+                leadInMs = Math.Max(0, Math.Min(needX / data.EntryVX, needY / data.EntryVY));
+                leadInMs = Math.Min(leadInMs, 4000);
             }
+
+            flyMs = hasPath ? leadInMs + data.PathMs : 0;
+            totalMs = data.SequenceMs + flyMs;
 
             layer.Children.Clear();
             layer.Width = data.Width;
             layer.Height = data.Height;
             layer.Children.Add(frameImage);
-            ufoImage.Source = data.Ufo;
             ufoImage.Visibility = Visibility.Collapsed;
-            if (data.Ufo != null)
+            if (hasPath)
             {
+                ufoImage.Source = data.Ufo;
                 ufoImage.Width = data.Ufo.PixelWidth;
                 ufoImage.Height = data.Ufo.PixelHeight;
                 ufoTilt.CenterX = data.Ufo.PixelWidth / 2.0;
@@ -261,7 +297,7 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var t = clock.Elapsed.TotalMilliseconds;
-            if (t >= data.TotalMs)
+            if (t >= totalMs)
             {
                 Stop();
                 try { Finished?.Invoke(); } catch { }
@@ -271,16 +307,15 @@ namespace AnikiHelper.Services.Spotify
             var elapsed = 0.0;
             for (var i = 0; i < data.Sequence.Count; i++)
             {
-                if (i == data.FlyAt)
+                if (i == data.FlyAt && flyMs > 0)
                 {
-                    if (t < elapsed + data.FlyMs)
+                    if (t < elapsed + flyMs)
                     {
-                        ShowFrame(data.FlyBackground);
-                        ShowUfo((t - elapsed) / data.FlyMs);
+                        ShowFly(t - elapsed);
                         return;
                     }
 
-                    elapsed += data.FlyMs;
+                    elapsed += flyMs;
                 }
 
                 var step = data.Sequence[i];
@@ -293,6 +328,99 @@ namespace AnikiHelper.Services.Spotify
 
                 elapsed += step.Value;
             }
+        }
+
+        private void ShowFly(double t)
+        {
+            double x, y, angle;
+            if (t < leadInMs)
+            {
+                // Straight in from off-screen at the speed the GIF's own entry starts with.
+                var before = leadInMs - t;
+                x = data.PathX[0] - data.EntryVX * before;
+                y = data.PathY[0] - data.EntryVY * before;
+                angle = data.PathA[0];
+                ShowFrame(IdleFrameAt(t));
+            }
+            else
+            {
+                // The GIF's own curve and banking, ending exactly where (and as fast as) the GIF
+                // carries on.
+                var p = t - leadInMs;
+                Sample(p, out x, out y, out angle);
+                ShowFrame(CowFrameAt(p, t));
+            }
+
+            ufoImage.Visibility = Visibility.Visible;
+            ufoMove.X = x;
+            ufoMove.Y = y;
+            ufoTilt.Angle = angle;
+        }
+
+        private void Sample(double p, out double x, out double y, out double angle)
+        {
+            var times = data.PathT;
+            var last = times.Length - 1;
+            if (p <= times[0])
+            {
+                x = data.PathX[0]; y = data.PathY[0]; angle = data.PathA[0];
+                return;
+            }
+
+            if (p >= times[last])
+            {
+                x = data.PathX[last]; y = data.PathY[last]; angle = data.PathA[last];
+                return;
+            }
+
+            var i = 0;
+            while (i < last - 1 && times[i + 1] < p)
+            {
+                i++;
+            }
+
+            var f = (p - times[i]) / Math.Max(0.001, times[i + 1] - times[i]);
+            x = data.PathX[i] + (data.PathX[i + 1] - data.PathX[i]) * f;
+            y = data.PathY[i] + (data.PathY[i + 1] - data.PathY[i]) * f;
+            angle = data.PathA[i] + (data.PathA[i + 1] - data.PathA[i]) * f;
+        }
+
+        /// <summary>The cow keeps chewing (its idle loop) while the UFO is still far away.</summary>
+        private int IdleFrameAt(double t)
+        {
+            if (data.Idle.Count == 0)
+            {
+                return data.IdleFallback;
+            }
+
+            var cycle = data.Idle.Sum(s => s.Value);
+            var into = t % cycle;
+            foreach (var step in data.Idle)
+            {
+                if (into < step.Value)
+                {
+                    return step.Key;
+                }
+
+                into -= step.Value;
+            }
+
+            return data.Idle[0].Key;
+        }
+
+        /// <summary>The cow's own frames as the UFO arrives (it looks up), from the GIF.</summary>
+        private int CowFrameAt(double pathTime, double flyTime)
+        {
+            var frame = -1;
+            foreach (var step in data.CowFrames)
+            {
+                if (pathTime >= step.Key)
+                {
+                    frame = step.Value;
+                }
+            }
+
+            return frame >= 0 ? frame : IdleFrameAt(flyTime);
         }
 
         private void ShowFrame(int index)
@@ -309,28 +437,6 @@ namespace AnikiHelper.Services.Spotify
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
             Canvas.SetTop(frameImage, frame.Y);
-        }
-
-        private void ShowUfo(double progress)
-        {
-            // Swoops in from off-screen top-left along a curve that arrives at the same speed and
-            // direction the GIF's own UFO is moving in the frame it hands over to, so the swoop
-            // flows straight into the rest of the animation instead of stopping and restarting.
-            var s = Math.Max(0, Math.Min(1, progress));
-            var d = data.FlyMs;
-            var s2 = s * s;
-            var s3 = s2 * s;
-            var h00 = 2 * s3 - 3 * s2 + 1; // start position
-            var h10 = s3 - 2 * s2 + s;     // start velocity
-            var h11 = s3 - s2;             // end velocity
-            // Start fast enough to cover the distance, ending at the GIF's speed.
-            var startVX = -2 * flyFromX / d - data.EndVX;
-            var startVY = -2 * flyFromY / d - data.EndVY;
-            ufoImage.Visibility = Visibility.Visible;
-            ufoMove.X = h00 * flyFromX + h10 * d * startVX + h11 * d * data.EndVX;
-            ufoMove.Y = h00 * flyFromY + h10 * d * startVY + h11 * d * data.EndVY;
-            var ease = 1 - Math.Pow(1 - s, 3);
-            ufoTilt.Angle = data.FromAngle * (1 - ease);
         }
     }
 }

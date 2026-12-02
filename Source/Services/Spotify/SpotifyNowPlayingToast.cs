@@ -215,9 +215,10 @@ namespace AnikiHelper.Services.Spotify
             }
 
             // A pop-up or a new song: 1 in 10 times, a UFO comes for the cow standing on the card.
+            // Started here, before the card's own slide/fade, so the cow arrives with the card.
             if (!wasVisible || !sameSong)
             {
-                MaybeStartAbduction();
+                MaybeStartAbduction(fadeIn: wasVisible);
             }
 
             if (!wasVisible)
@@ -251,22 +252,38 @@ namespace AnikiHelper.Services.Spotify
             return TimeSpan.FromSeconds(seconds);
         }
 
-        private void MaybeStartAbduction()
+        private void MaybeStartAbduction(bool fadeIn)
         {
             if (!embedded || abductionLayer == null || string.IsNullOrEmpty(AbductionPath) ||
-                (abduction != null && abduction.IsPlaying) || AbductionRandom.NextDouble() >= AbductionChance)
+                (abduction != null && abduction.IsPlaying))
             {
                 return;
             }
 
-            var dispatcher = card.Dispatcher;
-            UfoAbduction.PrepareAsync(AbductionPath).ContinueWith(t =>
+            // Loaded ahead of time (when the card is created); if it somehow isn't ready yet,
+            // skip this one rather than have the cow pop in after the card.
+            if (!UfoAbduction.IsReady)
             {
-                if (t.Status == TaskStatus.RanToCompletion && t.Result)
-                {
-                    dispatcher.BeginInvoke(new Action(StartAbduction));
-                }
-            });
+                UfoAbduction.PrepareAsync(AbductionPath);
+                return;
+            }
+
+            if (AbductionRandom.NextDouble() >= AbductionChance)
+            {
+                return;
+            }
+
+            StartAbduction();
+            if (fadeIn && abduction != null && abduction.IsPlaying)
+            {
+                abductionLayer.BeginAnimation(UIElement.OpacityProperty,
+                    new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
+            }
+            else
+            {
+                abductionLayer.BeginAnimation(UIElement.OpacityProperty, null);
+                abductionLayer.Opacity = 1;
+            }
         }
 
         private void StartAbduction()
@@ -285,8 +302,8 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                // Cow stands on the middle of the card's top edge.
-                Canvas.SetLeft(abductionLayer, CardWidth / 2 - feet.Value.X * AbductionScale);
+                // Cow stands on the card's top edge, a little right of the middle.
+                Canvas.SetLeft(abductionLayer, CardWidth * 0.62 - feet.Value.X * AbductionScale);
                 Canvas.SetTop(abductionLayer, 1 - feet.Value.Y * AbductionScale);
 
                 // Where that is on screen, so the UFO can fly in from past the screen edge.
@@ -506,6 +523,9 @@ namespace AnikiHelper.Services.Spotify
                     anchor.Children.Add(abductionLayer);
                     Panel.SetZIndex(anchor, 50);
                     cardGrid.Children.Add(anchor);
+
+                    // Load it now so it can start the moment a card pops up.
+                    UfoAbduction.PrepareAsync(AbductionPath);
                 }
 
                 Panel.SetZIndex(card, 1000);
