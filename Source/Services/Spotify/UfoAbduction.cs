@@ -41,6 +41,7 @@ namespace AnikiHelper.Services.Spotify
             public double FlyMs;
             public BitmapSource Ufo;
             public double UfoX, UfoY, FromX, FromY, FromAngle;
+            public double EndVX, EndVY; // the UFO's speed (px per ms) in the frame it hands over to
             public double TotalMs;
         }
 
@@ -152,6 +153,8 @@ namespace AnikiHelper.Services.Spotify
                     data.FromX = (double)fly["fromX"];
                     data.FromY = (double)fly["fromY"];
                     data.FromAngle = fly["fromAngle"] != null ? (double)fly["fromAngle"] : 0;
+                    data.EndVX = fly["endVX"] != null ? (double)fly["endVX"] : 0;
+                    data.EndVY = fly["endVY"] != null ? (double)fly["endVY"] : 0;
                 }
 
                 data.TotalMs = data.Sequence.Sum(s => s.Value) + (data.FlyAt >= 0 ? data.FlyMs : 0);
@@ -310,12 +313,23 @@ namespace AnikiHelper.Services.Spotify
 
         private void ShowUfo(double progress)
         {
-            // Swoops in from off-screen top-left, slowing down and levelling out as it arrives.
-            var p = Math.Max(0, Math.Min(1, progress));
-            var ease = 1 - Math.Pow(1 - p, 3);
+            // Swoops in from off-screen top-left along a curve that arrives at the same speed and
+            // direction the GIF's own UFO is moving in the frame it hands over to, so the swoop
+            // flows straight into the rest of the animation instead of stopping and restarting.
+            var s = Math.Max(0, Math.Min(1, progress));
+            var d = data.FlyMs;
+            var s2 = s * s;
+            var s3 = s2 * s;
+            var h00 = 2 * s3 - 3 * s2 + 1; // start position
+            var h10 = s3 - 2 * s2 + s;     // start velocity
+            var h11 = s3 - s2;             // end velocity
+            // Start fast enough to cover the distance, ending at the GIF's speed.
+            var startVX = -2 * flyFromX / d - data.EndVX;
+            var startVY = -2 * flyFromY / d - data.EndVY;
             ufoImage.Visibility = Visibility.Visible;
-            ufoMove.X = flyFromX * (1 - ease);
-            ufoMove.Y = flyFromY * (1 - ease) + Math.Sin(p * Math.PI) * 18;
+            ufoMove.X = h00 * flyFromX + h10 * d * startVX + h11 * d * data.EndVX;
+            ufoMove.Y = h00 * flyFromY + h10 * d * startVY + h11 * d * data.EndVY;
+            var ease = 1 - Math.Pow(1 - s, 3);
             ufoTilt.Angle = data.FromAngle * (1 - ease);
         }
     }
