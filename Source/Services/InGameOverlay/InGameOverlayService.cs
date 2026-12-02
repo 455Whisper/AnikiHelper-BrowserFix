@@ -1629,8 +1629,20 @@ namespace AnikiHelper.Services.InGameOverlay
                 {
                     if (overlayWindow != null && overlayWindow.IsVisible)
                     {
-                        overlayOpenOrOpening = true;
                         var visibleWindow = overlayWindow;
+
+                        // Guide again on an overlay that's open and working: close it. (If it never
+                        // got focus, Guide instead pulls it to the front, below.)
+                        var handle = new System.Windows.Interop.WindowInteropHelper(visibleWindow).Handle;
+                        var inFront = visibleWindow.IsActive || (handle != IntPtr.Zero && GetForegroundWindow() == handle);
+                        if (inFront && DateTime.UtcNow - overlayShownUtc > TimeSpan.FromMilliseconds(450) && !HasOpenCustomWindow())
+                        {
+                            logger?.Info($"[AnikiHelper][Overlay] Guide pressed with the overlay open: closing it. Source={source}");
+                            HideOverlay();
+                            return;
+                        }
+
+                        overlayOpenOrOpening = true;
                         // Already open (it just didn't have focus): take focus without jumping
                         // back to the first button, which made it look like a second menu opened.
                         TryBringOverlayToForeground(visibleWindow, $"AlreadyVisible:{source}",
@@ -5251,6 +5263,9 @@ namespace AnikiHelper.Services.InGameOverlay
                 DescribeWindowProcess(targetWindow));
 
             HideOverlayImmediate();
+            var quitGame = currentGame;
+            var quitUtc = DateTime.UtcNow;
+            logger?.Info($"[AnikiHelper][Overlay] Quit Game: closing '{quitGame?.Name}' (PID {targetProcessId}).");
 
             Task.Run(async () =>
             {
@@ -5262,23 +5277,152 @@ namespace AnikiHelper.Services.InGameOverlay
                     if (targetWindow != IntPtr.Zero &&
                         await TryCloseWindowProcessAsync(targetWindow, targetProcessId).ConfigureAwait(false))
                     {
+                        await FinishQuitAsync(quitGame, quitUtc).ConfigureAwait(false);
                         return;
                     }
 
                     if (await TryCloseStartedProcessAsync(targetProcessId).ConfigureAwait(false))
                     {
+                        await FinishQuitAsync(quitGame, quitUtc).ConfigureAwait(false);
                         return;
                     }
 
                     logger.Warn(
                         "[AnikiHelper] In-game overlay could not close the current game. " +
                         "The validated game process did not accept the close request.");
+                    await FinishQuitAsync(quitGame, quitUtc).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     logger.Error(ex, "[AnikiHelper] Failed to close game from in-game overlay.");
                 }
             });
+        }
+
+        /// <summary>
+        /// After Quit Game: Playnite only returns to the library once every process it tracks for
+        /// the game has ended. A launcher / crash-reporter left running from the game's folder kept
+        /// Playnite's full-screen "game running" view up over the library. Close those too, and
+        /// make sure no overlay is left on screen.
+        /// </summary>
+        private async Task FinishQuitAsync(Game quitGame, DateTime quitUtc)
+        {
+            try
+            {
+                for (var i = 0; i < 20; i++)
+                {
+                    await Task.Delay(500).ConfigureAwait(false);
+                    RunOnUiThread(() =>
+                    {
+                        if (overlayWindow != null && overlayWindow.IsVisible && overlayShownUtc < quitUtc)
+                        {
+                            logger?.Info("[AnikiHelper][Overlay] Overlay still visible after Quit Game: closing it.");
+                            HideOverlayWithoutRestoringGameFocus();
+                        }
+                    });
+
+                    if (currentGame == null || quitGame == null || currentGame.Id != quitGame.Id)
+                    {
+                        logger?.Info($"[AnikiHelper][Overlay] Quit Game: '{quitGame?.Name}' has stopped.");
+                        return;
+                    }
+
+                    // Give the game ~3 s to exit by itself first.
+                    if (i == 6 || i == 14)
+                    {
+                        CloseLeftoverGameProcesses(quitGame, force: i == 14);
+                    }
+                }
+
+                logger?.Warn($"[AnikiHelper][Overlay] Quit Game: Playnite still shows '{quitGame?.Name}' as running 10 s later.");
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Overlay] Quit Game follow-up failed.");
+            }
+        }
+
+        private void CloseLeftoverGameProcesses(Game game, bool force)
+        {
+            string folder;
+            try
+            {
+                var installDirectory = game?.InstallDirectory;
+                if (string.IsNullOrWhiteSpace(installDirectory))
+                {
+                    return;
+                }
+
+                folder = Path.GetFullPath(installDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                         + Path.DirectorySeparatorChar;
+                // Never sweep a whole drive or a shared top-level folder.
+                if (folder.Length <= 4 || folder.Count(c => c == Path.DirectorySeparatorChar) < 3)
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            var self = Process.GetCurrentProcess().Id;
+            foreach (var process in Process.GetProcesses())
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.Id == self || process.HasExited)
+                        {
+                            continue;
+                        }
+
+                        string path;
+                        try
+                        {
+                            path = process.MainModule?.FileName;
+                        }
+                        catch
+                        {
+                            continue; // other user / protected process
+                        }
+
+                        if (string.IsNullOrEmpty(path) || !path.StartsWith(folder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        logger?.Info($"[AnikiHelper][Overlay] Quit Game: {(force ? "ending" : "closing")} leftover game process {process.ProcessName} (PID {process.Id}).");
+                        if (force)
+                        {
+                            process.Kill();
+                        }
+                        else if (!process.CloseMainWindow())
+                        {
+                            process.Kill();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        global::AnikiHelper.AnikiLog.Debug(logger, ex, "[AnikiHelper][Overlay] Could not close a leftover game process.");
+                    }
+                }
+            }
+        }
+
+        private static void RunOnUiThread(Action action)
+        {
+            try
+            {
+                System.Windows.Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
+                {
+                    try { action(); } catch { }
+                }));
+            }
+            catch
+            {
+            }
         }
 
         private async Task<bool> TryCloseWindowProcessAsync(IntPtr windowHandle, int? knownPid)
@@ -5969,6 +6113,15 @@ namespace AnikiHelper.Services.InGameOverlay
                 var foregroundThread = GetWindowThreadProcessId(foregroundWindow, out foregroundPid);
                 var targetThread = GetWindowThreadProcessId(windowHandle, out targetPid);
 
+                // Windows' foreground lock often refuses to hand focus over from a game (the Guide
+                // press went to Steam / Game Bar, not to us), which left the overlay on screen but
+                // deaf until Guide was pressed again. A quick Alt tap lifts that lock.
+                if (foregroundPid != 0 && foregroundPid != targetPid)
+                {
+                    keybd_event(VK_MENU_BYTE, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+                    keybd_event(VK_MENU_BYTE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+                }
+
                 if (foregroundThread != 0 && targetThread != 0 && foregroundThread != targetThread)
                 {
                     AttachThreadInput(foregroundThread, targetThread, true);
@@ -6186,6 +6339,12 @@ namespace AnikiHelper.Services.InGameOverlay
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const byte VK_MENU_BYTE = 0x12;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
