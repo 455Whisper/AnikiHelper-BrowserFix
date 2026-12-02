@@ -128,11 +128,14 @@ namespace AnikiHelper.Services.Spotify
         {
             if (embedded)
             {
-                card.Visibility = Visibility.Collapsed;
+                if (card != null)
+                {
+                    card.Visibility = Visibility.Collapsed;
+                }
             }
             else
             {
-                window.Hide();
+                window?.Hide();
             }
         }
 
@@ -271,15 +274,26 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
-            hideTimer.Stop();
+            hideTimer?.Stop();
+            var fadingCard = card;
             var fade = new DoubleAnimation(card.Opacity, 0, TimeSpan.FromMilliseconds(450));
             fade.Completed += (s, e) =>
             {
-                if (card.Opacity <= 0.01)
+                try
                 {
-                    progressTimer.Stop();
+                    // The card's window can close mid-fade (it closes with the in-game overlay),
+                    // which clears the card; a new one may even exist by now. Leave those alone.
+                    if (card == null || !ReferenceEquals(card, fadingCard) || card.Opacity > 0.01)
+                    {
+                        return;
+                    }
+
+                    progressTimer?.Stop();
                     StopWave();
                     HideSurface();
+                }
+                catch
+                {
                 }
             };
             card.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -308,8 +322,8 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
-            hideTimer.Stop();
-            progressTimer.Stop();
+            hideTimer?.Stop();
+            progressTimer?.Stop();
             StopWave();
             card.BeginAnimation(UIElement.OpacityProperty, null);
             card.Opacity = 0;
