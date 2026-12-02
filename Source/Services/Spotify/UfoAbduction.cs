@@ -63,6 +63,10 @@ namespace AnikiHelper.Services.Spotify
             public double FlameHue = 28;
             public bool WaterTint;                      // recolour as water (waterfall) instead of fire
             public double WaterHue = 211;
+
+            // Waterfall: the stream above the frame, drawn from the top of the screen as a scrolling tile.
+            public BitmapSource StreamTile;
+            public double StreamX, StreamWidth, StreamSpeed, StreamEndMs;   // px, px, px per ms, ms
             public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
         }
 
@@ -91,6 +95,16 @@ namespace AnikiHelper.Services.Spotify
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
+        private readonly System.Windows.Shapes.Rectangle streamRect = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false };
+        private readonly ImageBrush streamBrush = new ImageBrush
+        {
+            TileMode = TileMode.Tile,
+            Stretch = Stretch.None,
+            ViewportUnits = BrushMappingMode.Absolute,
+            AlignmentX = AlignmentX.Left,
+            AlignmentY = AlignmentY.Top
+        };
+        private double streamLeadMs, streamGap;
         private readonly Image ufoImage = new Image { IsHitTestVisible = false };
         private readonly TranslateTransform ufoMove = new TranslateTransform();
         private readonly RotateTransform ufoTilt = new RotateTransform();
@@ -266,6 +280,15 @@ namespace AnikiHelper.Services.Spotify
                     data.FlameHue = (double?)manifest["flameHue"] ?? 28;
                     data.WaterTint = string.Equals((string)manifest["tint"], "water", StringComparison.OrdinalIgnoreCase);
                     data.WaterHue = (double?)manifest["waterHue"] ?? 211;
+                    var stream = manifest["stream"] as JObject;
+                    if (stream != null)
+                    {
+                        data.StreamTile = ReadImage(archive, (string)stream["tile"]);
+                        data.StreamX = (double?)stream["x"] ?? 0;
+                        data.StreamWidth = (double?)stream["width"] ?? 40;
+                        data.StreamSpeed = (double?)stream["speed"] ?? 0.47;
+                        data.StreamEndMs = (double?)stream["endMs"] ?? 0;
+                    }
                     var entrance = manifest["entrance"] as JObject;
                     if (entrance != null)
                     {
@@ -400,9 +423,27 @@ namespace AnikiHelper.Services.Spotify
 
             totalMs = data.SequenceMs + flyMs;
 
+            // Waterfall: the stream starts at the top of the screen; the frames begin when its head
+            // reaches the top of the animation.
+            streamLeadMs = 0;
+            streamGap = 0;
+            if (data.StreamTile != null && data.StreamSpeed > 0 && unitsToScreen != 0)
+            {
+                streamGap = Math.Max(0, originY / Math.Abs(unitsToScreen));
+                streamLeadMs = streamGap / data.StreamSpeed;
+                totalMs += streamLeadMs;
+            }
+
             layer.Children.Clear();
             layer.Width = data.Width;
             layer.Height = data.Height;
+            if (data.StreamTile != null)
+            {
+                streamRect.Visibility = Visibility.Collapsed;
+                streamRect.Fill = streamBrush;
+                layer.Children.Add(streamRect);
+            }
+
             layer.Children.Add(frameImage);
             beamImage.Visibility = Visibility.Collapsed;
             layer.Children.Add(beamImage);
@@ -438,6 +479,7 @@ namespace AnikiHelper.Services.Spotify
             frameImage.Source = null;
             beamImage.Source = null;
             ufoImage.Source = null;
+            streamBrush.ImageSource = null;
             layer.Children.Clear();
             tinted.Clear();
             greenUfo.Clear();
@@ -458,6 +500,19 @@ namespace AnikiHelper.Services.Spotify
                 Stop();
                 try { Finished?.Invoke(); } catch { }
                 return;
+            }
+
+            if (data.StreamTile != null)
+            {
+                ShowStream(t);
+                t -= streamLeadMs;
+                if (t < 0)
+                {
+                    frameImage.Visibility = Visibility.Hidden; // the stream is still falling towards the card
+                    return;
+                }
+
+                frameImage.Visibility = Visibility.Visible;
             }
 
             var elapsed = 0.0;
@@ -484,6 +539,35 @@ namespace AnikiHelper.Services.Spotify
 
                 elapsed += step.Value;
             }
+        }
+
+        /// <summary>The waterfall's stream from the top of the screen down to the top of the animation.</summary>
+        private void ShowStream(double t)
+        {
+            var speed = data.StreamSpeed;
+            var top = -streamGap + speed * Math.Max(0, t - data.StreamEndMs);   // the tail leaves the top of the screen
+            var bottom = Math.Min(6, -streamGap + speed * t);                   // the head falls; then it joins the frames
+            if (streamGap <= 0 || bottom - top < 1)
+            {
+                streamRect.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            var tile = data.WaterTint ? WaterColour(data.StreamTile) : data.StreamTile;
+            if (!ReferenceEquals(streamBrush.ImageSource, tile))
+            {
+                streamBrush.ImageSource = tile;
+            }
+
+            double tw = data.StreamTile.PixelWidth, th = data.StreamTile.PixelHeight;
+            var phase = ((speed * t - top) % th + th) % th - th;            // texture moves down with the water
+            streamBrush.Viewport = new Rect(0, phase, tw, th);
+            streamRect.Width = data.StreamWidth;
+            streamRect.Height = bottom - top;
+            streamRect.RadiusX = streamRect.RadiusY = data.StreamWidth * 0.32;
+            Canvas.SetLeft(streamRect, data.StreamX - data.StreamWidth / 2);
+            Canvas.SetTop(streamRect, top);
+            streamRect.Visibility = Visibility.Visible;
         }
 
         private void ShowFly(double t)
