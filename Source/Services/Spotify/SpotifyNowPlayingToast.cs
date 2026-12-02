@@ -309,33 +309,31 @@ namespace AnikiHelper.Services.Spotify
         /// <summary>Rolls for an animation; returns the file that started, or null.</summary>
         private string MaybeStartAbduction(bool fadeIn)
         {
-            if (!embedded || abductionLayer == null || string.IsNullOrEmpty(AbductionPath) ||
+            if (!embedded || abductionLayer == null || string.IsNullOrEmpty(AbductionPath) || AbductionChance <= 0 ||
                 (abduction != null && abduction.IsPlaying))
             {
-                return null;
+                return null; // one effect at a time
             }
 
-            // Loaded ahead of time (when the card is created); if one somehow isn't ready yet,
-            // it sits this one out rather than have the cow / alien pop in after the card.
+            // Each effect (cow, alien, flames) gets its own 1-in-10 slice of a single roll, so at most
+            // one plays per card. Loaded ahead of time (when the card is created); one that somehow
+            // isn't ready yet sits this one out rather than pop in after the card. The flames come in
+            // with the card (it flies in burning), so not on a song change while the card is up.
             PrepareAbductions();
-            // The flames come in with the card (it flies in burning), so not on a song change
-            // while the card is already up.
-            var ready = AbductionPaths().Where(p =>
-            {
-                double units, ms;
-                return UfoAbduction.IsReady(p) && !(fadeIn && UfoAbduction.Entrance(p, out units, out ms));
-            }).ToList();
-            if (ready.Count == 0)
+            var paths = AbductionPaths();
+            var slice = (int)(AbductionRandom.NextDouble() / AbductionChance);
+            if (slice >= paths.Count)
             {
                 return null;
             }
 
-            if (AbductionRandom.NextDouble() >= AbductionChance)
+            var chosen = paths[slice];
+            double units, ms;
+            if (!UfoAbduction.IsReady(chosen) || (fadeIn && UfoAbduction.Entrance(chosen, out units, out ms)))
             {
                 return null;
             }
 
-            var chosen = ready[AbductionRandom.Next(ready.Count)];
             StartAbduction(chosen);
             if (fadeIn && abduction != null && abduction.IsPlaying)
             {
