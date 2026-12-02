@@ -284,8 +284,9 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                // Cow stands on the middle of the card's top edge.
-                Canvas.SetLeft(abductionLayer, CardWidth / 2 - feet.Value.X * AbductionScale);
+                // Cow stands on the card's top edge, right of centre: the UFO and its beam reach
+                // well to the cow's left, and the card sits in the bottom-left corner.
+                Canvas.SetLeft(abductionLayer, CardWidth * 0.75 - feet.Value.X * AbductionScale);
                 Canvas.SetTop(abductionLayer, 3 - feet.Value.Y * AbductionScale);
                 if (!abduction.Play())
                 {
