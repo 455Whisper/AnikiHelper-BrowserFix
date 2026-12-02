@@ -286,6 +286,16 @@ namespace AnikiHelper.Services.WebBrowser
             RebuildFocusList();
         }
 
+        public string SearchText
+        {
+            get { return searchBox.Text ?? string.Empty; }
+            set
+            {
+                searchBox.Text = value ?? string.Empty;
+                searchBox.CaretIndex = searchBox.Text.Length;
+            }
+        }
+
         public void FocusInitial()
         {
             FocusControl(searchBox);

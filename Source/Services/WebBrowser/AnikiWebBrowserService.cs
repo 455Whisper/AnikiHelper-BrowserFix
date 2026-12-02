@@ -2161,18 +2161,112 @@ namespace AnikiHelper.Services.WebBrowser
                 return;
             }
 
-            pointerController.SuspendInput();
-            global::AnikiHelper.AnikiLog.Debug(logger, 
-                $"[AnikiHelper][WebBrowser][Keyboard] Web keyboard requested | HostActive={windowHost?.IsActive == true}, BrowserActiveFlag={browserWindowActive}. Pointer input suspended until browser input routing resumes.");
+            global::AnikiHelper.AnikiLog.Debug(logger,
+                $"[AnikiHelper][WebBrowser][Keyboard] Web keyboard requested | HostActive={windowHost?.IsActive == true}, BrowserActiveFlag={browserWindowActive}.");
 
+            // Playnite's keyboard (the one with the suggestion row), then the text goes into
+            // whatever field is focused on the page.
+            var text = PromptWithPlayniteKeyboard(Loc("WebBrowser_TypePrompt", "Type on this page"), string.Empty);
+            if (string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+
+            var ignored = InsertTextIntoPageAsync(text);
+        }
+
+        /// <summary>
+        /// Opens Playnite's fullscreen keyboard over the browser and returns the text, or null
+        /// when cancelled. The browser window steps aside while it's open (like the address bar).
+        /// </summary>
+        private string PromptWithPlayniteKeyboard(string caption, string initialText)
+        {
+            var host = windowHost;
+            var wasVisible = host != null && host.IsVisible;
+            pointerController.SuspendInput();
             try
             {
-                webView?.Focus();
-                openVirtualKeyboard?.Invoke();
+                if (wasVisible)
+                {
+                    host.Hide();
+                }
+
+                var result = api.Dialogs.SelectString(caption, caption, initialText ?? string.Empty);
+                return result != null && result.Result ? result.SelectedString : null;
             }
             catch (Exception ex)
             {
-                logger?.Warn(ex, "[AnikiHelper][WebBrowser] Failed to open virtual keyboard.");
+                logger?.Warn(ex, "[AnikiHelper][WebBrowser] Keyboard failed; using the Aniki keyboard.");
+                try { openVirtualKeyboard?.Invoke(); } catch { }
+                return null;
+            }
+            finally
+            {
+                try
+                {
+                    if (wasVisible && windowHost != null)
+                    {
+                        windowHost.Show();
+                        BringBrowserToForeground();
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private const string InsertTextScript = @"(function(t){
+  var d = document, el = d.activeElement;
+  try { while (el && el.tagName === 'IFRAME' && el.contentDocument) { d = el.contentDocument; el = d.activeElement; } } catch (e) {}
+  if (!el || el === d.body) return 'none';
+  try { el.focus(); } catch (e) {}
+  try { if (d.execCommand && d.execCommand('insertText', false, t)) return 'exec'; } catch (e) {}
+  if ('value' in el) {
+    var v = el.value || '', a = el.selectionStart, b = el.selectionEnd;
+    if (a == null) { a = v.length; b = v.length; }
+    el.value = v.slice(0, a) + t + v.slice(b);
+    try { el.selectionStart = el.selectionEnd = a + t.length; } catch (e) {}
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'value';
+  }
+  return 'fail';
+})(";
+
+        private async Task InsertTextIntoPageAsync(string text)
+        {
+            try
+            {
+                var core = webView?.CoreWebView2;
+                if (core == null)
+                {
+                    return;
+                }
+
+                webView.Focus();
+                await Task.Delay(60);
+                var result = await core.ExecuteScriptAsync(InsertTextScript + Newtonsoft.Json.JsonConvert.SerializeObject(text) + ")");
+                global::AnikiHelper.AnikiLog.Debug(logger, "[AnikiHelper][WebBrowser][Keyboard] Inserted text: " + result);
+                if (result == null || result.Contains("none") || result.Contains("fail"))
+                {
+                    // Nothing to type into: say so on the page instead of losing the text silently.
+                    var toast =
+                        "(() => { try {" +
+                        "const d = document.createElement('div');" +
+                        "d.textContent = 'Select a text box on the page first, then press Y to type';" +
+                        "d.style.cssText = 'position:fixed;top:28px;left:50%;transform:translateX(-50%);z-index:2147483647;" +
+                        "background:rgba(22,20,30,.9);color:#fff;font:600 20px Segoe UI,sans-serif;padding:12px 24px;" +
+                        "border-radius:12px;border:2px solid #7d5cc4;pointer-events:none;transition:opacity .4s';" +
+                        "(document.fullscreenElement || document.documentElement).appendChild(d);" +
+                        "setTimeout(() => { d.style.opacity = '0'; setTimeout(() => d.remove(), 500); }, 2600);" +
+                        "} catch (e) { } })();";
+                    try { await core.ExecuteScriptAsync(toast); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][WebBrowser] Could not type into the page.");
             }
         }
 
@@ -2183,16 +2277,25 @@ namespace AnikiHelper.Services.WebBrowser
                 return;
             }
 
-            global::AnikiHelper.AnikiLog.Debug(logger, 
+            global::AnikiHelper.AnikiLog.Debug(logger,
                 $"[AnikiHelper][WebBrowser][Keyboard] Home keyboard requested | HostActive={windowHost?.IsActive == true}, BrowserActiveFlag={browserWindowActive}.");
 
-            try
+            var text = PromptWithPlayniteKeyboard(
+                Loc("WebBrowser_SearchPrompt", "Search or enter a web address"),
+                homeView?.SearchText ?? string.Empty);
+            if (text == null)
             {
-                openVirtualKeyboard?.Invoke();
+                return;
             }
-            catch (Exception ex)
+
+            if (homeView != null)
             {
-                logger?.Warn(ex, "[AnikiHelper][WebBrowser] Failed to open home search keyboard.");
+                homeView.SearchText = text;
+            }
+
+            if (text.Trim().Length > 0)
+            {
+                OpenSearchOrAddressFromHome(text.Trim());
             }
         }
 

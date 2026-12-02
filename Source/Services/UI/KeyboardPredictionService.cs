@@ -177,6 +177,14 @@ namespace AnikiHelper.Services.UI
                 keysGrid = keys;
                 bar = BuildBar(keys);
                 stack.Children.Insert(0, bar);
+                try
+                {
+                    ReworkKeys(keys);
+                }
+                catch (Exception ex)
+                {
+                    owner.logger?.Warn(ex, "[AnikiHelper][Predict] Could not rearrange the keyboard keys.");
+                }
 
                 textBox.TextChanged += (s, e) => QueueRefresh();
                 window.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKey), true);
@@ -186,6 +194,154 @@ namespace AnikiHelper.Services.UI
                 window.AddHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(OnFocus), true);
                 window.Closing += (s, e) => OnClosing();
                 Refresh();
+            }
+
+            // Android-style second page: the number row stays, these replace the three letter rows.
+            private static readonly string[][] SymbolRows =
+            {
+                new[] { "+", "×", "÷", "=", "/", "_", "<", ">", "[", "]" },
+                new[] { "!", "@", "#", "$", "%", "^", "&", "*", "(", ")" },
+                new[] { "-", "'", "\"", ":", ";", ",", "?", ".", "~", "|" }
+            };
+
+            private readonly Dictionary<Button, string> letterKeys = new Dictionary<Button, string>();
+            private Button symbolToggle;
+            private bool symbolMode;
+
+            /// <summary>
+            /// Right column: Done (top), Clear, .com, Cancel (bottom). Bottom row: the old Clear
+            /// spot becomes "@?!", which swaps the letters for a page of symbols.
+            /// </summary>
+            private void ReworkKeys(Grid keys)
+            {
+                Button done = null, cancel = null, clear = null;
+                foreach (var child in keys.Children.OfType<Button>())
+                {
+                    var row = Grid.GetRow(child);
+                    var col = Grid.GetColumn(child);
+                    if (col == 10 && row == 1) done = child;
+                    else if (col == 10 && row == 3) cancel = child;
+                    else if (row == 4 && col == 8) clear = child;
+                    else if (row >= 1 && row <= 3 && col <= 9 && child.Command == null)
+                    {
+                        var text = child.Content as string;
+                        if (text != null && text.Length == 1)
+                        {
+                            letterKeys[child] = text.ToLowerInvariant() == text ? text : text.ToLowerInvariant();
+                        }
+                    }
+                }
+
+                if (done == null || cancel == null || clear == null)
+                {
+                    owner.logger?.Warn("[AnikiHelper][Predict] Keyboard keys not where expected; layout left as is.");
+                    return;
+                }
+
+                var buttonType = done.GetType();
+
+                // 1: Done, top half of the old Done key.
+                Grid.SetRowSpan(done, 1);
+
+                // 2: Clear, moved up from the bottom row (stacked like Done).
+                Grid.SetRow(clear, 2);
+                Grid.SetColumn(clear, 10);
+                Grid.SetColumnSpan(clear, 1);
+                var clearContent = clear.Content as StackPanel;
+                if (clearContent != null)
+                {
+                    clearContent.Orientation = Orientation.Vertical;
+                    foreach (var part in clearContent.Children.OfType<FrameworkElement>())
+                    {
+                        part.Margin = part is ContentControl ? new Thickness(0, 0, 0, 5) : new Thickness(0);
+                        part.HorizontalAlignment = HorizontalAlignment.Center;
+                    }
+                }
+
+                // 3: ".com" (no command: the keyboard types the key's text, like any letter).
+                var dotCom = Activator.CreateInstance(buttonType) as Button;
+                if (dotCom != null)
+                {
+                    dotCom.Content = ".com";
+                    Grid.SetRow(dotCom, 3);
+                    Grid.SetColumn(dotCom, 10);
+                    keys.Children.Add(dotCom);
+                }
+
+                // 4: Cancel, bottom half of its old spot.
+                Grid.SetRow(cancel, 4);
+                Grid.SetRowSpan(cancel, 1);
+
+                // 5: "@?!" page switch where Clear was.
+                symbolToggle = Activator.CreateInstance(buttonType) as Button;
+                if (symbolToggle != null)
+                {
+                    symbolToggle.Content = "@?!";
+                    symbolToggle.Command = new ActionCommand(ToggleSymbols); // a command, so it isn't typed
+                    Grid.SetRow(symbolToggle, 4);
+                    Grid.SetColumn(symbolToggle, 8);
+                    Grid.SetColumnSpan(symbolToggle, 2);
+                    keys.Children.Add(symbolToggle);
+                }
+            }
+
+            private void ToggleSymbols()
+            {
+                symbolMode = !symbolMode;
+                var caps = false;
+                try
+                {
+                    var field = window.GetType().GetField("capsEnabled", BindingFlags.Instance | BindingFlags.NonPublic);
+                    caps = field != null && (bool)field.GetValue(window);
+                }
+                catch
+                {
+                }
+
+                foreach (var kv in letterKeys)
+                {
+                    var row = Grid.GetRow(kv.Key) - 1;
+                    var col = Grid.GetColumn(kv.Key);
+                    if (symbolMode && row >= 0 && row < SymbolRows.Length && col < SymbolRows[row].Length)
+                    {
+                        kv.Key.Content = SymbolRows[row][col];
+                    }
+                    else
+                    {
+                        kv.Key.Content = caps ? kv.Value.ToUpperInvariant() : kv.Value;
+                    }
+                }
+
+                if (symbolToggle != null)
+                {
+                    symbolToggle.Content = symbolMode ? "abc" : "@?!";
+                }
+            }
+
+            private sealed class ActionCommand : ICommand
+            {
+                private readonly Action action;
+
+                public ActionCommand(Action action)
+                {
+                    this.action = action;
+                }
+
+                public event EventHandler CanExecuteChanged
+                {
+                    add { }
+                    remove { }
+                }
+
+                public bool CanExecute(object parameter)
+                {
+                    return true;
+                }
+
+                public void Execute(object parameter)
+                {
+                    action?.Invoke();
+                }
             }
 
             private Border BuildBar(Grid keys)
