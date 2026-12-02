@@ -51,15 +51,30 @@ namespace AnikiHelper.Services.Spotify
             public readonly List<KeyValuePair<int, double>> Idle = new List<KeyValuePair<int, double>>();
             public readonly List<KeyValuePair<double, int>> CowFrames = new List<KeyValuePair<double, int>>();
             public int IdleFallback;
-            // Frame index -> same frame with a green beam instead of blue.
-            public readonly Dictionary<int, int> GreenBeam = new Dictionary<int, int>();
+            // Frames with a beam: drawn as the frame without its beam + the beam on its own
+            // 8-bit layer, so the beam can be recoloured with a palette swap.
+            public readonly Dictionary<int, BeamLayer> Beams = new Dictionary<int, BeamLayer>();
+            public double BeamHue = 197;
+        }
+
+        private sealed class BeamLayer
+        {
+            public int Base;
+            public BitmapSource Image;
+            public byte[] Pixels;
+            public int Stride;
+            public IList<Color> Palette;
+            public double X;
+            public double Y;
         }
 
         private static Data cached;
         private static string cachedPath;
         private static Task<bool> loading;
-        private static readonly Random Coin = new Random();
-        private bool greenBeam;
+        private readonly Image beamImage = new Image { IsHitTestVisible = false };
+        private readonly Dictionary<int, BitmapSource> tinted = new Dictionary<int, BitmapSource>();
+        private Color? beamColor;     // null = mint green
+        private bool beamColorSet;
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -163,16 +178,41 @@ namespace AnikiHelper.Services.Spotify
 
                 data.SequenceMs = data.Sequence.Sum(s => s.Value);
 
-                var green = manifest["greenBeamFrames"] as JObject;
-                if (green != null)
+                if (manifest["beamHue"] != null)
                 {
-                    foreach (var pair in green)
+                    data.BeamHue = (double)manifest["beamHue"];
+                }
+
+                var beams = manifest["beamLayers"] as JObject;
+                if (beams != null)
+                {
+                    foreach (var pair in beams)
                     {
-                        int from;
-                        if (int.TryParse(pair.Key, out from))
+                        int frameIndex;
+                        if (!int.TryParse(pair.Key, out frameIndex))
                         {
-                            data.GreenBeam[from] = (int)pair.Value;
+                            continue;
                         }
+
+                        var info = (JObject)pair.Value;
+                        var image = ReadImage(archive, (string)info["layer"]);
+                        var layer = new BeamLayer
+                        {
+                            Base = (int)info["base"],
+                            Image = image,
+                            X = (double)info["x"],
+                            Y = (double)info["y"]
+                        };
+
+                        if (image.Format == PixelFormats.Indexed8 && image.Palette != null)
+                        {
+                            layer.Stride = image.PixelWidth;
+                            layer.Pixels = new byte[layer.Stride * image.PixelHeight];
+                            image.CopyPixels(layer.Pixels, layer.Stride, 0);
+                            layer.Palette = image.Palette.Colors;
+                        }
+
+                        data.Beams[frameIndex] = layer;
                     }
                 }
 
@@ -266,11 +306,6 @@ namespace AnikiHelper.Services.Spotify
 
             flyMs = hasPath ? leadInMs + data.PathMs : 0;
 
-            // Equal chance of a blue or a green beam.
-            lock (Coin)
-            {
-                greenBeam = data.GreenBeam.Count > 0 && Coin.Next(2) == 1;
-            }
 
             totalMs = data.SequenceMs + flyMs;
 
@@ -278,6 +313,8 @@ namespace AnikiHelper.Services.Spotify
             layer.Width = data.Width;
             layer.Height = data.Height;
             layer.Children.Add(frameImage);
+            beamImage.Visibility = Visibility.Collapsed;
+            layer.Children.Add(beamImage);
             ufoImage.Visibility = Visibility.Collapsed;
             if (hasPath)
             {
@@ -308,8 +345,10 @@ namespace AnikiHelper.Services.Spotify
             clock = null;
             layer.Visibility = Visibility.Collapsed;
             frameImage.Source = null;
+            beamImage.Source = null;
             ufoImage.Source = null;
             layer.Children.Clear();
+            tinted.Clear();
         }
 
         /// <summary>Call every rendered frame while playing.</summary>
@@ -447,26 +486,173 @@ namespace AnikiHelper.Services.Spotify
             return frame >= 0 ? frame : IdleFrameAt(flyTime);
         }
 
-        private void ShowFrame(int index)
+        /// <summary>
+        /// Beam colour: the card's accent colour, or null for the mint green used when the
+        /// card has no real colour (black / white / grey covers). Can change mid-animation.
+        /// </summary>
+        public void SetBeamColor(Color? accent)
         {
-            int green;
-            if (greenBeam && data.GreenBeam.TryGetValue(index, out green))
+            if (beamColorSet && Nullable.Equals(beamColor, accent))
             {
-                index = green;
+                return;
             }
 
+            beamColorSet = true;
+            beamColor = accent;
+            tinted.Clear();
+            if (data != null && shownFrame >= 0)
+            {
+                var frame = shownFrame;
+                shownFrame = -2;
+                ShowFrame(frame);
+            }
+        }
+
+        private void ShowFrame(int index)
+        {
             if (index == shownFrame || index < 0 || index >= data.Frames.Count)
             {
                 return;
             }
 
             shownFrame = index;
+            BeamLayer beam;
+            if (data.Beams.TryGetValue(index, out beam) && beam.Base >= 0 && beam.Base < data.Frames.Count)
+            {
+                var source = Tinted(index, beam);
+                beamImage.Source = source;
+                beamImage.Width = source.PixelWidth;
+                beamImage.Height = source.PixelHeight;
+                Canvas.SetLeft(beamImage, beam.X);
+                Canvas.SetTop(beamImage, beam.Y);
+                beamImage.Visibility = Visibility.Visible;
+                index = beam.Base; // the frame without its beam goes underneath
+            }
+            else
+            {
+                beamImage.Visibility = Visibility.Collapsed;
+            }
+
             var frame = data.Frames[index];
             frameImage.Source = frame.Image;
             frameImage.Width = frame.Image.PixelWidth;
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
             Canvas.SetTop(frameImage, frame.Y);
+        }
+
+        private BitmapSource Tinted(int index, BeamLayer beam)
+        {
+            BitmapSource result;
+            if (tinted.TryGetValue(index, out result))
+            {
+                return result;
+            }
+
+            result = beam.Image;
+            if (beam.Pixels != null && beam.Palette != null && beamColorSet)
+            {
+                try
+                {
+                    var colors = beam.Palette.Select(TintColor).ToList();
+                    result = BitmapSource.Create(beam.Image.PixelWidth, beam.Image.PixelHeight, 96, 96,
+                        PixelFormats.Indexed8, new BitmapPalette(colors), beam.Pixels, beam.Stride);
+                    result.Freeze();
+                }
+                catch
+                {
+                    result = beam.Image;
+                }
+            }
+
+            tinted[index] = result;
+            return result;
+        }
+
+        /// <summary>Moves one beam colour to the target colour, keeping its light/dark shading.</summary>
+        private Color TintColor(Color c)
+        {
+            if (c.A == 0)
+            {
+                return c;
+            }
+
+            double h, s, v;
+            ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out s, out v);
+            double targetHue, satScale, valScale;
+            if (beamColor.HasValue)
+            {
+                double th, ts, tv;
+                var t = beamColor.Value;
+                ToHsv(t.R / 255.0, t.G / 255.0, t.B / 255.0, out th, out ts, out tv);
+                targetHue = th;
+                satScale = Math.Max(0.55, Math.Min(1, ts / 0.88));
+                valScale = Math.Max(0.75, Math.Min(1, tv / 0.96));
+            }
+            else
+            {
+                targetHue = data.BeamHue - 58; // mint green
+                satScale = 0.8;
+                valScale = 0.96;
+            }
+
+            var hue = (targetHue + (h - data.BeamHue)) % 360;
+            if (hue < 0)
+            {
+                hue += 360;
+            }
+
+            double r, g, b;
+            FromHsv(hue, Math.Min(1, s * satScale), Math.Min(1, v * valScale), out r, out g, out b);
+            return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+        }
+
+        private static void ToHsv(double r, double g, double b, out double h, out double s, out double v)
+        {
+            var max = Math.Max(r, Math.Max(g, b));
+            var min = Math.Min(r, Math.Min(g, b));
+            var d = max - min;
+            v = max;
+            s = max <= 0 ? 0 : d / max;
+            if (d <= 0)
+            {
+                h = 0;
+            }
+            else if (max == r)
+            {
+                h = 60 * (((g - b) / d) % 6);
+            }
+            else if (max == g)
+            {
+                h = 60 * ((b - r) / d + 2);
+            }
+            else
+            {
+                h = 60 * ((r - g) / d + 4);
+            }
+
+            if (h < 0)
+            {
+                h += 360;
+            }
+        }
+
+        private static void FromHsv(double h, double s, double v, out double r, out double g, out double b)
+        {
+            var c = v * s;
+            var x = c * (1 - Math.Abs((h / 60) % 2 - 1));
+            var m = v - c;
+            double r1 = 0, g1 = 0, b1 = 0;
+            if (h < 60) { r1 = c; g1 = x; }
+            else if (h < 120) { r1 = x; g1 = c; }
+            else if (h < 180) { g1 = c; b1 = x; }
+            else if (h < 240) { g1 = x; b1 = c; }
+            else if (h < 300) { r1 = x; b1 = c; }
+            else { r1 = c; b1 = x; }
+
+            r = r1 + m;
+            g = g1 + m;
+            b = b1 + m;
         }
     }
 }

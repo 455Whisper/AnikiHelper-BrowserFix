@@ -198,6 +198,7 @@ namespace AnikiHelper.Services.Spotify
                 {
                     backgroundArt.Source = AnikiSpotifyPanelService.GetDefaultBackground();
                     waveBar.SetAccent(CoverColors.Fallback, SurfaceVisible);
+                    SetCardAccent(CoverColors.Fallback);
                 }
                 else
                 {
@@ -330,6 +331,8 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
+                abduction.SetBeamColor(BeamColorFor(cardAccent));
+
                 StartWave(); // drives the frames
                 if (!Pinned && hideTimer != null)
                 {
@@ -341,6 +344,23 @@ namespace AnikiHelper.Services.Spotify
             catch
             {
             }
+        }
+
+        private Color cardAccent = CoverColors.Fallback;
+
+        /// <summary>The UFO's beam takes the card's colour; colourless covers get mint green.</summary>
+        private void SetCardAccent(Color accent)
+        {
+            cardAccent = accent;
+            if (abduction != null && abduction.IsPlaying)
+            {
+                abduction.SetBeamColor(BeamColorFor(accent));
+            }
+        }
+
+        private static Color? BeamColorFor(Color accent)
+        {
+            return accent == CoverColors.Fallback ? (Color?)null : accent;
         }
 
         private void StopAbduction()
@@ -712,7 +732,9 @@ namespace AnikiHelper.Services.Spotify
                 if (key != accentFor)
                 {
                     accentFor = key;
-                    waveBar.SetAccent(CoverColors.Accent(image), card.Opacity > 0.05);
+                    var accent = CoverColors.Accent(image);
+                    waveBar.SetAccent(accent, card.Opacity > 0.05);
+                    SetCardAccent(accent);
                 }
             };
 
