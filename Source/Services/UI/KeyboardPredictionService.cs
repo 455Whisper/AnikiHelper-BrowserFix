@@ -681,6 +681,44 @@ namespace AnikiHelper.Services.UI
                 }
             }
 
+            private static FocusNavigationDirection? NavDirection(string button)
+            {
+                switch (button)
+                {
+                    case "DPadUp":
+                    case "LeftStickUp":
+                        return FocusNavigationDirection.Up;
+                    case "DPadDown":
+                    case "LeftStickDown":
+                        return FocusNavigationDirection.Down;
+                    case "DPadLeft":
+                    case "LeftStickLeft":
+                        return FocusNavigationDirection.Left;
+                    case "DPadRight":
+                    case "LeftStickRight":
+                        return FocusNavigationDirection.Right;
+                    default:
+                        return null;
+                }
+            }
+
+            private void MoveFocusFallback(FocusNavigationDirection direction)
+            {
+                var from = Keyboard.FocusedElement as UIElement;
+                if (from == null || Window.GetWindow(from) != window)
+                {
+                    from = (UIElement)lastKey ?? window.FindName("Button1") as UIElement;
+                    from?.Focus();
+                    if (from == null)
+                    {
+                        return;
+                    }
+                }
+
+                // The text box handles Up/Down itself in Playnite; same result here.
+                from.MoveFocus(new TraversalRequest(direction));
+            }
+
             private static bool IsDown(KeyEventArgs e)
             {
                 return e.RoutedEvent == UIElement.KeyDownEvent || e.RoutedEvent == Keyboard.KeyDownEvent ||
@@ -821,6 +859,20 @@ namespace AnikiHelper.Services.UI
                 {
                     if (IsDown(e)) StartBackspaceRepeat(); else StopBackspaceRepeat();
                     return;
+                }
+
+                // Playnite moves around by sending arrow keys to the *active* window. When this
+                // keyboard is up over something that kept activation (the browser), those arrows
+                // go elsewhere, so move here from the controller event itself instead.
+                if (button != null && IsDown(e) && !window.IsActive)
+                {
+                    var direction = NavDirection(button);
+                    if (direction.HasValue)
+                    {
+                        MoveFocusFallback(direction.Value);
+                        e.Handled = true;
+                        return;
+                    }
                 }
 
                 if (!IsTriggerLeft(e))

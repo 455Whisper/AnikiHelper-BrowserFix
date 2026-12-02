@@ -2203,35 +2203,56 @@ namespace AnikiHelper.Services.WebBrowser
                 // appears. (SelectString runs a nested message loop, so this timer still ticks.)
                 raise = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(30) };
                 var ticks = 0;
+                Window keyboardWindow = null;
                 raise.Tick += (s, e) =>
                 {
-                    if (++ticks > 100)
+                    if (keyboardWindow == null)
+                    {
+                        if (++ticks > 100)
+                        {
+                            raise.Stop();
+                            return;
+                        }
+
+                        foreach (Window w in Application.Current.Windows)
+                        {
+                            if (w != host && w != Application.Current.MainWindow && w.IsVisible &&
+                                w.GetType().FullName == "Playnite.FullscreenApp.Windows.TextInputWindow")
+                            {
+                                keyboardWindow = w;
+                                try { w.Topmost = true; } catch { }
+                                raise.Interval = TimeSpan.FromMilliseconds(150);
+                                break;
+                            }
+                        }
+
+                        if (keyboardWindow == null)
+                        {
+                            return;
+                        }
+                    }
+
+                    if (!keyboardWindow.IsVisible)
                     {
                         raise.Stop();
                         return;
                     }
 
-                    foreach (Window w in Application.Current.Windows)
+                    // Playnite sends stick/D-pad moves to the active window only, so the keyboard
+                    // has to stay the active one while it's up (the page engine likes to take it).
+                    if (!keyboardWindow.IsActive)
                     {
-                        if (w != host && w != Application.Current.MainWindow && w.IsVisible &&
-                            w.GetType().FullName == "Playnite.FullscreenApp.Windows.TextInputWindow")
+                        try
                         {
-                            raise.Stop();
-                            try
+                            keyboardWindow.Activate();
+                            var handle = new WindowInteropHelper(keyboardWindow).Handle;
+                            if (handle != IntPtr.Zero)
                             {
-                                w.Topmost = true;
-                                w.Activate();
-                                var handle = new WindowInteropHelper(w).Handle;
-                                if (handle != IntPtr.Zero)
-                                {
-                                    SetForegroundWindow(handle);
-                                }
+                                SetForegroundWindow(handle);
                             }
-                            catch
-                            {
-                            }
-
-                            return;
+                        }
+                        catch
+                        {
                         }
                     }
                 };
