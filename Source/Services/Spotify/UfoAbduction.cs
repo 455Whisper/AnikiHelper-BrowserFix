@@ -182,13 +182,33 @@ namespace AnikiHelper.Services.Spotify
             }
         }
 
-        /// <summary>Starts playing (the data must be prepared). Returns false if it can't.</summary>
-        public bool Play()
+        private double flyFromX;
+        private double flyFromY;
+
+        /// <summary>
+        /// Starts playing (the data must be prepared). Returns false if it can't.
+        /// <paramref name="originX"/>/<paramref name="originY"/>: where the layer's top-left sits on
+        /// screen, and <paramref name="unitsToScreen"/> how big one animation pixel is there, so
+        /// the UFO's swoop can start fully off-screen whatever size it's drawn at.
+        /// </summary>
+        public bool Play(double originX, double originY, double unitsToScreen)
         {
             data = cached;
             if (data == null || data.Sequence.Count == 0)
             {
                 return false;
+            }
+
+            flyFromX = data.FromX;
+            flyFromY = data.FromY;
+            if (data.Ufo != null && unitsToScreen > 0 && data.FromX < 0 && data.FromY < 0)
+            {
+                // Distance (in animation pixels) to get the whole UFO past the left / top edge.
+                var needX = originX / unitsToScreen + data.UfoX + data.Ufo.PixelWidth + 40;
+                var needY = originY / unitsToScreen + data.UfoY + data.Ufo.PixelHeight + 40;
+                var stretch = Math.Max(1, Math.Max(needX / -data.FromX, needY / -data.FromY));
+                flyFromX = data.FromX * stretch;
+                flyFromY = data.FromY * stretch;
             }
 
             layer.Children.Clear();
@@ -294,8 +314,8 @@ namespace AnikiHelper.Services.Spotify
             var p = Math.Max(0, Math.Min(1, progress));
             var ease = 1 - Math.Pow(1 - p, 3);
             ufoImage.Visibility = Visibility.Visible;
-            ufoMove.X = data.FromX * (1 - ease);
-            ufoMove.Y = data.FromY * (1 - ease) + Math.Sin(p * Math.PI) * 18;
+            ufoMove.X = flyFromX * (1 - ease);
+            ufoMove.Y = flyFromY * (1 - ease) + Math.Sin(p * Math.PI) * 18;
             ufoTilt.Angle = data.FromAngle * (1 - ease);
         }
     }

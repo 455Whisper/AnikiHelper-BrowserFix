@@ -105,7 +105,8 @@ namespace AnikiHelper.Services.Spotify
         /// <summary>Chance per pop-up or song change (0.1 = 1 in 10).</summary>
         public double AbductionChance { get; set; } = 0.1;
 
-        private const double AbductionScale = 0.88;
+        // Small: the cow is a little figure standing on the card.
+        private const double AbductionScale = 0.176;
         private static readonly Random AbductionRandom = new Random();
         private Canvas abductionLayer;
         private UfoAbduction abduction;
@@ -284,11 +285,30 @@ namespace AnikiHelper.Services.Spotify
                     return;
                 }
 
-                // Cow stands on the card's top edge, right of centre: the UFO and its beam reach
-                // well to the cow's left, and the card sits in the bottom-left corner.
-                Canvas.SetLeft(abductionLayer, CardWidth * 0.75 - feet.Value.X * AbductionScale);
-                Canvas.SetTop(abductionLayer, 3 - feet.Value.Y * AbductionScale);
-                if (!abduction.Play())
+                // Cow stands on the middle of the card's top edge.
+                Canvas.SetLeft(abductionLayer, CardWidth / 2 - feet.Value.X * AbductionScale);
+                Canvas.SetTop(abductionLayer, 1 - feet.Value.Y * AbductionScale);
+
+                // Where that is on screen, so the UFO can fly in from past the screen edge.
+                double originX = 0, originY = 0, unitsToScreen = 0;
+                try
+                {
+                    card.UpdateLayout();
+                    if (EmbedHost != null && abductionLayer.IsDescendantOf(EmbedHost))
+                    {
+                        var toHost = abductionLayer.TransformToAncestor(EmbedHost);
+                        var p0 = toHost.Transform(new Point(0, 0));
+                        var p1 = toHost.Transform(new Point(100, 0));
+                        originX = p0.X;
+                        originY = p0.Y;
+                        unitsToScreen = (p1.X - p0.X) / 100.0;
+                    }
+                }
+                catch
+                {
+                }
+
+                if (!abduction.Play(originX, originY, unitsToScreen))
                 {
                     return;
                 }
