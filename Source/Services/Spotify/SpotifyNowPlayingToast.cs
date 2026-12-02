@@ -256,18 +256,32 @@ namespace AnikiHelper.Services.Spotify
 
             // A pop-up or a new song: 1 in 10 times, a UFO comes for the cow standing on the card.
             // Started here, before the card's own slide/fade, so the cow arrives with the card.
+            string started = null;
             if (!wasVisible || !sameSong)
             {
-                MaybeStartAbduction(fadeIn: wasVisible);
+                started = MaybeStartAbduction(fadeIn: wasVisible);
             }
 
             if (!wasVisible)
             {
-                card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(320)));
-                slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(SlideFrom, 0, TimeSpan.FromMilliseconds(380))
+                double entranceUnits, entranceMs;
+                if (started != null && UfoAbduction.Entrance(started, out entranceUnits, out entranceMs))
                 {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-                });
+                    // On fire: the card flies in from off-screen (the flames are drawn streaming back).
+                    card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(90)));
+                    slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(FromLeft ? -entranceUnits : entranceUnits, 0, TimeSpan.FromMilliseconds(entranceMs))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                    });
+                }
+                else
+                {
+                    card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(320)));
+                    slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(SlideFrom, 0, TimeSpan.FromMilliseconds(380))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                    });
+                }
             }
 
             progressTimer.Start();
@@ -292,29 +306,37 @@ namespace AnikiHelper.Services.Spotify
             return TimeSpan.FromSeconds(seconds);
         }
 
-        private void MaybeStartAbduction(bool fadeIn)
+        /// <summary>Rolls for an animation; returns the file that started, or null.</summary>
+        private string MaybeStartAbduction(bool fadeIn)
         {
             if (!embedded || abductionLayer == null || string.IsNullOrEmpty(AbductionPath) ||
                 (abduction != null && abduction.IsPlaying))
             {
-                return;
+                return null;
             }
 
             // Loaded ahead of time (when the card is created); if one somehow isn't ready yet,
             // it sits this one out rather than have the cow / alien pop in after the card.
             PrepareAbductions();
-            var ready = AbductionPaths().Where(UfoAbduction.IsReady).ToList();
+            // The flames come in with the card (it flies in burning), so not on a song change
+            // while the card is already up.
+            var ready = AbductionPaths().Where(p =>
+            {
+                double units, ms;
+                return UfoAbduction.IsReady(p) && !(fadeIn && UfoAbduction.Entrance(p, out units, out ms));
+            }).ToList();
             if (ready.Count == 0)
             {
-                return;
+                return null;
             }
 
             if (AbductionRandom.NextDouble() >= AbductionChance)
             {
-                return;
+                return null;
             }
 
-            StartAbduction(ready[AbductionRandom.Next(ready.Count)]);
+            var chosen = ready[AbductionRandom.Next(ready.Count)];
+            StartAbduction(chosen);
             if (fadeIn && abduction != null && abduction.IsPlaying)
             {
                 abductionLayer.BeginAnimation(UIElement.OpacityProperty,
@@ -325,6 +347,8 @@ namespace AnikiHelper.Services.Spotify
                 abductionLayer.BeginAnimation(UIElement.OpacityProperty, null);
                 abductionLayer.Opacity = 1;
             }
+
+            return abduction != null && abduction.IsPlaying ? chosen : null;
         }
 
         private void StartAbduction(string zipPath)
@@ -347,10 +371,11 @@ namespace AnikiHelper.Services.Spotify
                 var scale = abductionLayer.RenderTransform as ScaleTransform;
                 if (UfoAbduction.CardPlacement(zipPath, out cardX, out cardY, out pxPerUnit))
                 {
-                    // Flames: the animation is drawn around the card, lined up with its corners.
+                    // Flames: the animation is drawn around the card, lined up with its corners
+                    // (mirrored for cards that come in from the right, so the flames stream back).
                     var s = 1.0 / pxPerUnit;
-                    if (scale != null) { scale.ScaleX = s; scale.ScaleY = s; }
-                    Canvas.SetLeft(abductionLayer, -cardX * s);
+                    if (scale != null) { scale.ScaleX = FromLeft ? s : -s; scale.ScaleY = s; }
+                    Canvas.SetLeft(abductionLayer, FromLeft ? -cardX * s : (cardX + CardWidth * pxPerUnit) * s);
                     Canvas.SetTop(abductionLayer, -cardY * s);
                 }
                 else

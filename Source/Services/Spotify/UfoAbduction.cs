@@ -61,6 +61,7 @@ namespace AnikiHelper.Services.Spotify
             public bool CardEffect;
             public double CardX, CardY, PxPerUnit = 1;
             public double FlameHue = 28;
+            public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
         }
 
         private sealed class BeamLayer
@@ -138,6 +139,15 @@ namespace AnikiHelper.Services.Spotify
             cardY = data.CardY;
             pxPerUnit = data.PxPerUnit > 0 ? data.PxPerUnit : 1;
             return true;
+        }
+
+        /// <summary>For an animation the card enters with (flames): how far / how long it flies in.</summary>
+        public static bool Entrance(string zipPath, out double units, out double ms)
+        {
+            var data = Cached(zipPath);
+            units = data?.EntranceUnits ?? 0;
+            ms = data?.EntranceMs ?? 0;
+            return data != null && data.CardEffect && units > 0 && ms > 0;
         }
 
         /// <summary>True once that animation file is loaded, so it can start instantly.</summary>
@@ -252,6 +262,12 @@ namespace AnikiHelper.Services.Spotify
                     data.CardY = (double?)manifest["cardY"] ?? 0;
                     data.PxPerUnit = (double?)manifest["pxPerUnit"] ?? 1;
                     data.FlameHue = (double?)manifest["flameHue"] ?? 28;
+                    var entrance = manifest["entrance"] as JObject;
+                    if (entrance != null)
+                    {
+                        data.EntranceUnits = (double?)entrance["slideUnits"] ?? 0;
+                        data.EntranceMs = (double?)entrance["ms"] ?? 0;
+                    }
                 }
 
                 var beams = manifest["beamLayers"] as JObject;
@@ -728,21 +744,24 @@ namespace AnikiHelper.Services.Spotify
 
                     double h, sat, v, r, g, b;
                     ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out sat, out v);
+                    // How hot this colour is in the fire palette: dark-red rim 0 .. pale core 1.
+                    // Each cartoon band keeps its own lightness, so the bands stay distinct in any colour.
+                    var hh = h > 300 ? h - 360 : h;  // deep reds just under 360 are the coolest, not the hottest
+                    var heat = Math.Max(0, Math.Min(1, Math.Max(0, Math.Min(hh, 60)) / 52 * 0.8 + (1 - sat) * 0.6));
+                    var dim = Math.Min(1, v / 0.85);
                     if (white)
                     {
-                        // shades of white: hot core pure white, cooler edges soft grey
-                        var lum = 0.58 + 0.42 * Math.Pow(v * (1 - 0.55 * sat) + 0.55 * sat * v, 0.8);
-                        FromHsv(230, sat * 0.05, Math.Min(1, lum), out r, out g, out b);
+                        FromHsv(230, 0.05 * (1 - heat), Math.Min(1, (0.64 + 0.36 * heat) * (0.7 + 0.3 * dim)), out r, out g, out b);
                     }
                     else
                     {
-                        var hue = (th + (h - data.FlameHue) * 0.5) % 360;
+                        var hue = (th + (heat - 0.5) * 18) % 360;
                         if (hue < 0)
                         {
                             hue += 360;
                         }
 
-                        FromHsv(hue, Math.Min(1, sat * satScale), v, out r, out g, out b);
+                        FromHsv(hue, Math.Min(1, satScale * (1 - 0.8 * Math.Pow(heat, 1.6))), Math.Min(1, (0.5 + 0.5 * heat) * dim), out r, out g, out b);
                     }
 
                     return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
