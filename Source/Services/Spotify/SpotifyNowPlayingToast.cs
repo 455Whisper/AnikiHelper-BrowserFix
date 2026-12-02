@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -97,6 +98,17 @@ namespace AnikiHelper.Services.Spotify
         /// Set before the first <see cref="Show"/>.
         /// </summary>
         public Panel EmbedHost { get; set; }
+
+        /// <summary>ufo_abduction.zip: when set, card pop-ups / song changes sometimes play it.</summary>
+        public string AbductionPath { get; set; }
+
+        /// <summary>Chance per pop-up or song change (0.1 = 1 in 10).</summary>
+        public double AbductionChance { get; set; } = 0.1;
+
+        private const double AbductionScale = 0.88;
+        private static readonly Random AbductionRandom = new Random();
+        private Canvas abductionLayer;
+        private UfoAbduction abduction;
 
         /// <summary>Size of the card when drawn inside <see cref="EmbedHost"/> (1 = normal).</summary>
         public double EmbedScale { get; set; } = 1;
@@ -201,6 +213,12 @@ namespace AnikiHelper.Services.Spotify
                 ShowSurface();
             }
 
+            // A pop-up or a new song: 1 in 10 times, a UFO comes for the cow standing on the card.
+            if (!wasVisible || !sameSong)
+            {
+                MaybeStartAbduction();
+            }
+
             if (!wasVisible)
             {
                 card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(320)));
@@ -215,9 +233,81 @@ namespace AnikiHelper.Services.Spotify
             hideTimer.Stop();
             if (!Pinned)
             {
-                hideTimer.Interval = TimeSpan.FromSeconds(Math.Max(1, AutoHideSeconds));
+                hideTimer.Interval = HideDelay();
                 hideTimer.Start();
             }
+        }
+
+        /// <summary>Normal auto-hide, or (during the UFO) until 2 s after it has finished.</summary>
+        private TimeSpan HideDelay()
+        {
+            var seconds = Math.Max(1, AutoHideSeconds);
+            if (abduction != null && abduction.IsPlaying)
+            {
+                seconds = Math.Max(seconds, abduction.RemainingMs / 1000.0 + 2);
+            }
+
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        private void MaybeStartAbduction()
+        {
+            if (!embedded || abductionLayer == null || string.IsNullOrEmpty(AbductionPath) ||
+                (abduction != null && abduction.IsPlaying) || AbductionRandom.NextDouble() >= AbductionChance)
+            {
+                return;
+            }
+
+            var dispatcher = card.Dispatcher;
+            UfoAbduction.PrepareAsync(AbductionPath).ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion && t.Result)
+                {
+                    dispatcher.BeginInvoke(new Action(StartAbduction));
+                }
+            });
+        }
+
+        private void StartAbduction()
+        {
+            try
+            {
+                var feet = UfoAbduction.CowFeet;
+                if (card == null || !SurfaceVisible || abductionLayer == null || !feet.HasValue)
+                {
+                    return;
+                }
+
+                abduction = abduction ?? new UfoAbduction(abductionLayer);
+                if (abduction.IsPlaying)
+                {
+                    return;
+                }
+
+                // Cow stands on the middle of the card's top edge.
+                Canvas.SetLeft(abductionLayer, CardWidth / 2 - feet.Value.X * AbductionScale);
+                Canvas.SetTop(abductionLayer, 3 - feet.Value.Y * AbductionScale);
+                if (!abduction.Play())
+                {
+                    return;
+                }
+
+                StartWave(); // drives the frames
+                if (!Pinned && hideTimer != null)
+                {
+                    hideTimer.Stop();
+                    hideTimer.Interval = HideDelay();
+                    hideTimer.Start();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void StopAbduction()
+        {
+            try { abduction?.Stop(); } catch { }
         }
 
         private void StartWave()
@@ -259,6 +349,7 @@ namespace AnikiHelper.Services.Spotify
             brandWave.Animate(t);
             remainingWave.Animate(t);
             waveBar.Draw(t, CurrentFraction(), playing, dt);
+            abduction?.Render();
         }
 
         private double CurrentFraction()
@@ -290,6 +381,7 @@ namespace AnikiHelper.Services.Spotify
 
                     progressTimer?.Stop();
                     StopWave();
+                    StopAbduction();
                     HideSurface();
                 }
                 catch
@@ -325,6 +417,7 @@ namespace AnikiHelper.Services.Spotify
             hideTimer?.Stop();
             progressTimer?.Stop();
             StopWave();
+            StopAbduction();
             card.BeginAnimation(UIElement.OpacityProperty, null);
             card.Opacity = 0;
             HideSurface();
@@ -368,6 +461,30 @@ namespace AnikiHelper.Services.Spotify
                 if (Math.Abs(EmbedScale - 1) > 0.001)
                 {
                     card.LayoutTransform = new ScaleTransform(EmbedScale, EmbedScale);
+                }
+
+                // Layer for the UFO animation, anchored to the card's top-left and free to draw
+                // above it (and fly in from off-screen).
+                if (!string.IsNullOrEmpty(AbductionPath) && card is Grid cardGrid)
+                {
+                    var anchor = new Canvas
+                    {
+                        Width = 0,
+                        Height = 0,
+                        ClipToBounds = false,
+                        IsHitTestVisible = false,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Top
+                    };
+                    abductionLayer = new Canvas
+                    {
+                        Visibility = Visibility.Collapsed,
+                        IsHitTestVisible = false,
+                        RenderTransform = new ScaleTransform(AbductionScale, AbductionScale)
+                    };
+                    anchor.Children.Add(abductionLayer);
+                    Panel.SetZIndex(anchor, 50);
+                    cardGrid.Children.Add(anchor);
                 }
 
                 Panel.SetZIndex(card, 1000);

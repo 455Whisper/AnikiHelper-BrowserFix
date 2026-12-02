@@ -293,6 +293,7 @@ namespace AnikiHelper.Services.Spotify
             api = new SpotifyApiClient(logger, dataDirectory);
             nowPlayingToast = new SpotifyNowPlayingToast(System.IO.Path.Combine(dataDirectory, "logo.png"));
             LogoPath = System.IO.Path.Combine(dataDirectory, "logo.png");
+            AbductionPath = System.IO.Path.Combine(dataDirectory, "ufo_abduction.zip");
             RunOnUi(StartNowPlayingWatcher);
 
             // Song changes come from Windows' media controls instantly, so the Web API is only
@@ -719,6 +720,9 @@ namespace AnikiHelper.Services.Spotify
 
         // The user's logo.png for now-playing cards (used by the visualizer's own card).
         public string LogoPath { get; }
+
+        /// <summary>Optional UFO animation for the visualizer's card (kept out of the repo).</summary>
+        public string AbductionPath { get; }
 
         public event Action<bool> OpenStateChanged;
 

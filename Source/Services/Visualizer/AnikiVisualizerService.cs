@@ -567,7 +567,8 @@ namespace AnikiHelper.Services.Visualizer
                     {
                         AutoHideSeconds = 5,
                         EmbedHost = root as Panel,
-                        EmbedScale = 0.8
+                        EmbedScale = 0.8,
+                        AbductionPath = spotify.AbductionPath
                     };
                     songToastHost = root;
                 }
