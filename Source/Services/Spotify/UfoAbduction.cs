@@ -75,6 +75,8 @@ namespace AnikiHelper.Services.Spotify
         private readonly Dictionary<int, BitmapSource> tinted = new Dictionary<int, BitmapSource>();
         private Color? beamColor;     // null = mint green
         private bool beamColorSet;
+        private bool ufoGreen;        // yellow beam: the (yellow) UFO turns green so it stands out
+        private readonly Dictionary<BitmapSource, BitmapSource> greenUfo = new Dictionary<BitmapSource, BitmapSource>();
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -318,7 +320,7 @@ namespace AnikiHelper.Services.Spotify
             ufoImage.Visibility = Visibility.Collapsed;
             if (hasPath)
             {
-                ufoImage.Source = data.Ufo;
+                ufoImage.Source = UfoColour(data.Ufo);
                 ufoImage.Width = data.Ufo.PixelWidth;
                 ufoImage.Height = data.Ufo.PixelHeight;
                 ufoTilt.CenterX = data.Ufo.PixelWidth / 2.0;
@@ -349,6 +351,7 @@ namespace AnikiHelper.Services.Spotify
             ufoImage.Source = null;
             layer.Children.Clear();
             tinted.Clear();
+            greenUfo.Clear();
         }
 
         /// <summary>Call every rendered frame while playing.</summary>
@@ -500,6 +503,21 @@ namespace AnikiHelper.Services.Spotify
             beamColorSet = true;
             beamColor = accent;
             tinted.Clear();
+
+            var wasGreen = ufoGreen;
+            ufoGreen = false;
+            if (accent.HasValue)
+            {
+                double h, sat, v;
+                var a = accent.Value;
+                ToHsv(a.R / 255.0, a.G / 255.0, a.B / 255.0, out h, out sat, out v);
+                ufoGreen = sat > 0.3 && h >= 42 && h <= 72;
+            }
+
+            if (wasGreen != ufoGreen && data?.Ufo != null)
+            {
+                ufoImage.Source = UfoColour(data.Ufo);
+            }
             if (data != null && shownFrame >= 0)
             {
                 var frame = shownFrame;
@@ -534,11 +552,62 @@ namespace AnikiHelper.Services.Spotify
             }
 
             var frame = data.Frames[index];
-            frameImage.Source = frame.Image;
+            frameImage.Source = UfoColour(frame.Image);
             frameImage.Width = frame.Image.PixelWidth;
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
             Canvas.SetTop(frameImage, frame.Y);
+        }
+
+        /// <summary>The frame as is, or with the UFO's yellow/orange turned green.</summary>
+        private BitmapSource UfoColour(BitmapSource source)
+        {
+            if (!ufoGreen || source == null || source.Format != PixelFormats.Indexed8 || source.Palette == null)
+            {
+                return source;
+            }
+
+            BitmapSource green;
+            if (greenUfo.TryGetValue(source, out green))
+            {
+                return green;
+            }
+
+            try
+            {
+                var stride = source.PixelWidth;
+                var pixels = new byte[stride * source.PixelHeight];
+                source.CopyPixels(pixels, stride, 0);
+                var colors = source.Palette.Colors.Select(c =>
+                {
+                    if (c.A == 0)
+                    {
+                        return c;
+                    }
+
+                    double h, sat, v;
+                    ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out sat, out v);
+                    // Saucer yellow (and its orange shading); the cow's pink nose is below 18.
+                    if (sat < 0.45 || v < 0.45 || h < 18 || h > 68)
+                    {
+                        return c;
+                    }
+
+                    double r, g, b;
+                    FromHsv(h + 80, sat * 0.85, v * 0.92, out r, out g, out b);
+                    return Color.FromArgb(c.A, (byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+                }).ToList();
+                green = BitmapSource.Create(source.PixelWidth, source.PixelHeight, 96, 96,
+                    PixelFormats.Indexed8, new BitmapPalette(colors), pixels, stride);
+                green.Freeze();
+            }
+            catch
+            {
+                green = source;
+            }
+
+            greenUfo[source] = green;
+            return green;
         }
 
         private BitmapSource Tinted(int index, BeamLayer beam)
