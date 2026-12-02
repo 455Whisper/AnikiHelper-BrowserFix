@@ -6344,7 +6344,6 @@ namespace AnikiHelper.Services.InGameOverlay
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
         private const byte VK_MENU_BYTE = 0x12;
-        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
