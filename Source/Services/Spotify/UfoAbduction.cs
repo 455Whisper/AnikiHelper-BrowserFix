@@ -66,7 +66,7 @@ namespace AnikiHelper.Services.Spotify
 
             // Waterfall: the stream above the frame, drawn from the top of the screen as a scrolling tile.
             public BitmapSource StreamTile;
-            public double StreamX, StreamWidth, StreamSpeed, StreamEndMs;   // px, px, px per ms, ms
+            public double StreamX, StreamWidth, StreamSpeed, StreamEndMs, StreamTailMs;   // px, px, px per ms, ms, ms
             public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
         }
 
@@ -288,6 +288,7 @@ namespace AnikiHelper.Services.Spotify
                         data.StreamWidth = (double?)stream["width"] ?? 40;
                         data.StreamSpeed = (double?)stream["speed"] ?? 0.47;
                         data.StreamEndMs = (double?)stream["endMs"] ?? 0;
+                        data.StreamTailMs = (double?)stream["tailMs"] ?? 0;
                     }
                     var entrance = manifest["entrance"] as JObject;
                     if (entrance != null)
@@ -545,7 +546,11 @@ namespace AnikiHelper.Services.Spotify
         private void ShowStream(double t)
         {
             var speed = data.StreamSpeed;
-            var top = -streamGap + speed * Math.Max(0, t - data.StreamEndMs);   // the tail leaves the top of the screen
+            // The very end of the water (its tip) leaves the top of the screen when the pour ends; the
+            // last StreamTailMs of water tapers to it in a curve, exactly like the frames draw it.
+            var tip = -streamGap + speed * (t - data.StreamEndMs);
+            var taper = Math.Max(1, speed * data.StreamTailMs);
+            var top = Math.Max(-streamGap, tip);
             var bottom = Math.Min(0, -streamGap + speed * t);                   // the head falls; then it joins the frames
             if (streamGap <= 0 || bottom - top < 1)
             {
@@ -560,15 +565,65 @@ namespace AnikiHelper.Services.Spotify
             }
 
             double tw = data.StreamTile.PixelWidth, th = data.StreamTile.PixelHeight;
-            // Texture moves down with the water, lined up so the pattern (its breaks) arriving at the
-            // top of the animation matches the water drawn in the frames.
+            // Texture moves down with the water, lined up so the pattern arriving at the top of the
+            // animation matches the water drawn in the frames.
             var phase = ((speed * t - top - streamGap) % th + th) % th - th;
             streamBrush.Viewport = new Rect(0, phase, tw, th);
-            streamRect.Width = data.StreamWidth;
-            streamRect.Height = bottom - top;
-            // rounded head while it falls; square once it joins the water drawn in the frames (no notch at the join)
-            streamRect.RadiusX = streamRect.RadiusY = bottom < -2 ? data.StreamWidth * 0.32 : 0;
-            Canvas.SetLeft(streamRect, data.StreamX - data.StreamWidth / 2);
+            var w = data.StreamWidth;
+            var h = bottom - top;
+            streamRect.Width = w;
+            streamRect.Height = h;
+            streamRect.RadiusX = streamRect.RadiusY = 0;
+
+            // Outline: tapered, curved tail at the top; a rounded head at the bottom while it's still falling.
+            var joined = bottom >= -0.5;
+            var headR = w * 0.35;
+            var full = w / 2;
+            var narrow = w * 0.4;
+            Func<double, double> half = yl =>
+            {
+                var y = top + yl;
+                var f = 1.0;
+                if (y - tip < taper)
+                {
+                    f = Math.Pow(Math.Max(0, (y - tip) / taper), 0.35);
+                }
+
+                var hw = f >= 0.999 ? full : narrow * f;
+                if (!joined && yl > h - headR)
+                {
+                    var u = (yl - (h - headR)) / headR;
+                    hw = Math.Min(hw, full * Math.Sqrt(Math.Max(0, 1 - u * u)));
+                }
+
+                return hw;
+            };
+
+            // sample the outline: densely through the tapered tail and the head, sparsely elsewhere
+            var ys = new List<double>();
+            for (var i = 0; i <= 12; i++) ys.Add(h * i / 12);
+            var t0 = tip - top;
+            for (var i = 0; i <= 24; i++) ys.Add(t0 + taper * Math.Pow(i / 24.0, 2.2));
+            for (var i = 0; i <= 10; i++) ys.Add(h - headR + headR * i / 10.0);
+            var rows = ys.Where(v => v >= 0 && v <= h).Distinct().OrderBy(v => v).ToList();
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(w / 2 - half(rows[0]), rows[0]), true, true);
+                for (var i = 1; i < rows.Count; i++)
+                {
+                    ctx.LineTo(new Point(w / 2 - half(rows[i]), rows[i]), true, false);
+                }
+
+                for (var i = rows.Count - 1; i >= 0; i--)
+                {
+                    ctx.LineTo(new Point(w / 2 + half(rows[i]), rows[i]), true, false);
+                }
+            }
+
+            geo.Freeze();
+            streamRect.Clip = geo;
+            Canvas.SetLeft(streamRect, data.StreamX - w / 2);
             Canvas.SetTop(streamRect, top);
             streamRect.Visibility = Visibility.Visible;
         }
