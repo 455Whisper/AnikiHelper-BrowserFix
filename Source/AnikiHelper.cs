@@ -10952,14 +10952,27 @@ namespace AnikiHelper
                 return;
             }
 
-            RaisePlayniteControllerInput(button, pressed);
             if (arrow != 0)
             {
-                // Playnite mirrors a pad's D-pad as arrow keys right after the controller event and
-                // before the SDK event. Raise ours the same way, in order: a SendInput arrow arrived
-                // after the SDK event, so Aniki's "native first, fallback second" de-duplication
-                // sometimes let both through and the selection moved twice.
-                RaisePlayniteArrowKey(arrow, pressed);
+                // Directions take exactly one route, so one tap is one move:
+                // - Aniki's own screens (overlay, web browser, Spotify panel, visualizer) navigate
+                //   from the controller event plugins get, so they get only that (below).
+                // - Playnite's own views move focus with arrow keys, so they get an arrow key
+                //   (raised inside WPF, in order) and the plugin event, but no native controller
+                //   event, which could move the selection a second time.
+                var anikiSurface =
+                    inGameOverlayService?.IsOverlayVisible == true ||
+                    webBrowserService?.IsOpen == true ||
+                    spotifyPanelService?.IsOpen == true ||
+                    visualizerService?.IsOpen == true;
+                if (!anikiSurface)
+                {
+                    RaisePlayniteArrowKey(arrow, pressed);
+                }
+            }
+            else
+            {
+                RaisePlayniteControllerInput(button, pressed);
             }
 
             var args = CreateControllerArgs(button, pressed);
