@@ -14,6 +14,7 @@ import io.github.anikiremote.Images
 import io.github.anikiremote.LiveService
 import io.github.anikiremote.MainActivity
 import io.github.anikiremote.OneShot
+import io.github.anikiremote.PadActivity
 import io.github.anikiremote.Prefs
 import io.github.anikiremote.R
 import io.github.anikiremote.Remote
@@ -24,8 +25,8 @@ import org.json.JSONObject
  * Home-screen widget that follows the PC (via LiveService):
  *  - library / visualizer / Spotify / YouTube: OK in a ring of arrows, Back bottom-left
  *  - game or overlay: the same, plus Guide bottom-right
- *  - web page / desktop: a touchpad (tap an edge to nudge the pointer, the middle to click),
- *    a scroll strip, Back / Left / Right / Exit, and a button that opens the full touchpad.
+ *  - web page / desktop: a touchpad that opens the drag pad over the home screen (PadActivity),
+ *    a scroll strip, and Back / Left / Right / Exit.
  * Taps go over the live connection when there is one, otherwise over a short one-off connection.
  */
 class RemoteWidget : AppWidgetProvider() {
@@ -98,14 +99,11 @@ class RemoteWidget : AppWidgetProvider() {
         private const val ACTION_CMD = PREFIX + "CMD"
         private const val ACTION_WAKE = PREFIX + "WAKE"
         private const val EXTRA_CMD = "cmd"
-        private const val NUDGE = 60
-        private const val NUDGE_DIAG = 45
 
         @Volatile private var lastCover: Bitmap? = null
         @Volatile private var lastCoverId: String? = null
 
         private fun btn(name: String) = JSONObject().put("t", "btn").put("b", name).put("s", "tap")
-        private fun mouse(dx: Int, dy: Int) = JSONObject().put("t", "mouse").put("dx", dx).put("dy", dy)
         private fun click(right: Boolean) = JSONObject().put("t", "click").put("b", if (right) "right" else "left")
         private fun scroll(dy: Int) = JSONObject().put("t", "scroll").put("dy", dy)
         private fun spotify(a: String) = JSONObject().put("t", "spotify").put("a", a)
@@ -212,21 +210,12 @@ class RemoteWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.w_back, cmd(context, 3, btn("back")))
 
             if (mouseLayout) {
-                views.setOnClickPendingIntent(R.id.m_ul, cmd(context, 20, mouse(-NUDGE_DIAG, -NUDGE_DIAG)))
-                views.setOnClickPendingIntent(R.id.m_u, cmd(context, 21, mouse(0, -NUDGE)))
-                views.setOnClickPendingIntent(R.id.m_ur, cmd(context, 22, mouse(NUDGE_DIAG, -NUDGE_DIAG)))
-                views.setOnClickPendingIntent(R.id.m_l, cmd(context, 23, mouse(-NUDGE, 0)))
-                views.setOnClickPendingIntent(R.id.m_click, cmd(context, 24, click(false)))
-                views.setOnClickPendingIntent(R.id.m_r, cmd(context, 25, mouse(NUDGE, 0)))
-                views.setOnClickPendingIntent(R.id.m_dl, cmd(context, 26, mouse(-NUDGE_DIAG, NUDGE_DIAG)))
-                views.setOnClickPendingIntent(R.id.m_d, cmd(context, 27, mouse(0, NUDGE)))
-                views.setOnClickPendingIntent(R.id.m_dr, cmd(context, 28, mouse(NUDGE_DIAG, NUDGE_DIAG)))
+                views.setOnClickPendingIntent(R.id.m_pad, openPad(context))
                 views.setOnClickPendingIntent(R.id.m_scroll_up, cmd(context, 29, scroll(240)))
                 views.setOnClickPendingIntent(R.id.m_scroll_down, cmd(context, 30, scroll(-240)))
                 views.setOnClickPendingIntent(R.id.m_left, cmd(context, 31, click(false)))
                 views.setOnClickPendingIntent(R.id.m_right, cmd(context, 32, click(true)))
                 views.setOnClickPendingIntent(R.id.m_exit, cmd(context, 33, btn("select")))
-                views.setOnClickPendingIntent(R.id.m_open, openApp(context, 1))
             } else {
                 views.setOnClickPendingIntent(R.id.w_up, cmd(context, 10, btn("up")))
                 views.setOnClickPendingIntent(R.id.w_down, cmd(context, 11, btn("down")))
@@ -256,6 +245,14 @@ class RemoteWidget : AppWidgetProvider() {
             PendingIntent.getBroadcast(
                 context, 100 + code,
                 Intent(context, RemoteWidget::class.java).setAction(ACTION_CMD).putExtra(EXTRA_CMD, command.toString()),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+        private fun openPad(context: Context): PendingIntent =
+            PendingIntent.getActivity(
+                context, 60,
+                Intent(context, PadActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Web browser / desktop: a touchpad. Tap an edge to nudge the pointer that way, the middle to click. -->
+<!-- Web browser / desktop: tap the pad to open the drag touchpad over the home screen. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -74,38 +74,29 @@
         android:orientation="horizontal">
 
         <LinearLayout
+            android:id="@+id/m_pad"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@drawable/widget_pad_bg"
+            android:gravity="center"
             android:orientation="vertical">
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
-                <ImageButton android:id="@+id/m_ul" style="@style/WidgetZone" android:contentDescription="Up left" android:rotation="315" />
-                <ImageButton android:id="@+id/m_u" style="@style/WidgetZone" android:contentDescription="Up" android:rotation="0" />
-                <ImageButton android:id="@+id/m_ur" style="@style/WidgetZone" android:contentDescription="Up right" android:rotation="45" />
-            </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
-                <ImageButton android:id="@+id/m_l" style="@style/WidgetZone" android:contentDescription="Left" android:rotation="270" />
-                <Button
-                    android:id="@+id/m_click"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:background="@null"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:text="click"
-                    android:textAllCaps="false"
-                    android:textColor="#80FFFFFF"
-                    android:textSize="12sp" />
-                <ImageButton android:id="@+id/m_r" style="@style/WidgetZone" android:contentDescription="Right" android:rotation="90" />
-            </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
-                <ImageButton android:id="@+id/m_dl" style="@style/WidgetZone" android:contentDescription="Down left" android:rotation="225" />
-                <ImageButton android:id="@+id/m_d" style="@style/WidgetZone" android:contentDescription="Down" android:rotation="180" />
-                <ImageButton android:id="@+id/m_dr" style="@style/WidgetZone" android:contentDescription="Down right" android:rotation="135" />
-            </LinearLayout>
+            <ImageView
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:alpha="0.6"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_w_mouse" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="Touch to use the touchpad"
+                android:textColor="#99FFFFFF"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -128,15 +119,5 @@
         <Button android:id="@+id/m_left" style="@style/WidgetKey" android:text="Left" />
         <Button android:id="@+id/m_right" style="@style/WidgetKey" android:text="Right" />
         <Button android:id="@+id/m_exit" style="@style/WidgetKey" android:text="Exit" />
-        <ImageButton
-            android:id="@+id/m_open"
-            android:layout_width="38dp"
-            android:layout_height="match_parent"
-            android:layout_marginStart="3dp"
-            android:background="@drawable/widget_key_bg"
-            android:contentDescription="Open touchpad"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_w_mouse" />
     </LinearLayout>
 </LinearLayout>

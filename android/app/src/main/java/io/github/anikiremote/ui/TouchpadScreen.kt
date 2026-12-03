@@ -46,9 +46,7 @@ import kotlin.math.roundToInt
 @Composable
 fun TouchpadScreen(state: ConnState) {
     val context = LocalContext.current
-    val view = LocalView.current
     var speed by remember { mutableFloatStateOf(Prefs.touchpadSpeed(context)) }
-    val currentSpeed by rememberUpdatedState(speed)
     var keyboardOpen by remember { mutableStateOf(false) }
 
     Column(
@@ -56,79 +54,14 @@ fun TouchpadScreen(state: ConnState) {
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        Box(
+        TouchpadSurface(
             Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Surface1)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false)
-                        val start = System.currentTimeMillis()
-                        var maxFingers = 1
-                        var travel = 0f
-                        var accX = 0f
-                        var accY = 0f
-                        var scrollAcc = 0f
-                        var lastTwoY: Float? = null
-                        first.consume()
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val down = event.changes.filter { it.pressed }
-                            if (down.isEmpty()) break
-                            maxFingers = max(maxFingers, down.size)
-                            if (down.size >= 2) {
-                                val y = down.map { it.position.y }.average().toFloat()
-                                val prev = lastTwoY
-                                if (prev != null) {
-                                    val dy = y - prev
-                                    travel += abs(dy)
-                                    scrollAcc += dy
-                                    val steps = (scrollAcc / 36f).toInt()
-                                    if (steps != 0) {
-                                        scrollAcc -= steps * 36f
-                                        // Fingers up -> page moves up (natural scrolling).
-                                        Remote.scroll(steps * 120)
-                                    }
-                                }
-                                lastTwoY = y
-                            } else {
-                                lastTwoY = null
-                                val c = down[0]
-                                val d = c.position - c.previousPosition
-                                val dist = d.getDistance()
-                                travel += dist
-                                val gain = currentSpeed * (1.1f + (dist * 0.045f).coerceAtMost(2.2f))
-                                accX += d.x * gain
-                                accY += d.y * gain
-                                val mx = accX.roundToInt()
-                                val my = accY.roundToInt()
-                                if (mx != 0 || my != 0) {
-                                    accX -= mx
-                                    accY -= my
-                                    Remote.mouse(mx, my)
-                                }
-                            }
-                            event.changes.forEach { it.consume() }
-                        }
-                        val duration = System.currentTimeMillis() - start
-                        if (travel < 14f && duration < 260) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            Remote.click(right = maxFingers >= 2)
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                if (state == ConnState.Connected) "Touchpad\n\nTap to click · two fingers to right-click or scroll"
-                else "Connecting...",
-                color = TextDim,
-                textAlign = TextAlign.Center,
-                fontSize = 14.sp
-            )
-        }
+                .weight(1f),
+            if (state == ConnState.Connected) "Touchpad\n\nTap to click · two fingers to right-click or scroll"
+            else "Connecting...",
+            speed
+        )
 
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -164,9 +97,83 @@ fun TouchpadScreen(state: ConnState) {
     }
 }
 
+
+/** The drag-to-move pad: used by the Touchpad tab and the pop-up pad from the widget. */
+@Composable
+fun TouchpadSurface(modifier: Modifier, hint: String, speed: Float? = null) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val currentSpeed by rememberUpdatedState(speed ?: Prefs.touchpadSpeed(context))
+    Box(
+        modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(Surface1)
+                .pointerInput(Unit) {
+            awaitEachGesture {
+                val first = awaitFirstDown(requireUnconsumed = false)
+                val start = System.currentTimeMillis()
+                var maxFingers = 1
+                var travel = 0f
+                var accX = 0f
+                var accY = 0f
+                var scrollAcc = 0f
+                var lastTwoY: Float? = null
+                first.consume()
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val down = event.changes.filter { it.pressed }
+                    if (down.isEmpty()) break
+                    maxFingers = max(maxFingers, down.size)
+                    if (down.size >= 2) {
+                        val y = down.map { it.position.y }.average().toFloat()
+                        val prev = lastTwoY
+                        if (prev != null) {
+                            val dy = y - prev
+                            travel += abs(dy)
+                            scrollAcc += dy
+                            val steps = (scrollAcc / 36f).toInt()
+                            if (steps != 0) {
+                                scrollAcc -= steps * 36f
+                                // Fingers up -> page moves up (natural scrolling).
+                                Remote.scroll(steps * 120)
+                            }
+                        }
+                        lastTwoY = y
+                    } else {
+                        lastTwoY = null
+                        val c = down[0]
+                        val d = c.position - c.previousPosition
+                        val dist = d.getDistance()
+                        travel += dist
+                        val gain = currentSpeed * (1.1f + (dist * 0.045f).coerceAtMost(2.2f))
+                        accX += d.x * gain
+                        accY += d.y * gain
+                        val mx = accX.roundToInt()
+                        val my = accY.roundToInt()
+                        if (mx != 0 || my != 0) {
+                            accX -= mx
+                            accY -= my
+                            Remote.mouse(mx, my)
+                        }
+                    }
+                    event.changes.forEach { it.consume() }
+                }
+                val duration = System.currentTimeMillis() - start
+                if (travel < 14f && duration < 260) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    Remote.click(right = maxFingers >= 2)
+                }
+            }
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(hint, color = TextDim, textAlign = TextAlign.Center, fontSize = 14.sp)
+    }
+}
+
 /** Tap = click; hold = button held down so you can drag on the touchpad. */
 @Composable
-private fun ClickButton(label: String, right: Boolean, modifier: Modifier) {
+fun ClickButton(label: String, right: Boolean, modifier: Modifier) {
     val view = LocalView.current
     Box(
         modifier

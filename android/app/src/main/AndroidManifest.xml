@@ -29,6 +29,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PadActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="io.github.anikiremote.pad"
+            android:theme="@style/Theme.AnikiRemote.Pad"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".LiveService"
             android:exported="false"
