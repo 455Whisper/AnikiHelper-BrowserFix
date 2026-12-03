@@ -255,11 +255,23 @@ namespace AnikiHelper.Services.Remote
             var kind = Kind(m);
             var url = (string)m["url"];
             var token = (string)m["token"];
+            var data = (string)m["data"];
 
             string tempFile;
             try
             {
-                if (!string.IsNullOrEmpty(token))
+                if (!string.IsNullOrEmpty(data))
+                {
+                    // A photo from the phone's gallery.
+                    var bytes = Convert.FromBase64String(data);
+                    if (bytes.Length > MaxImageBytes)
+                    {
+                        return Fail("imageSet", "That photo is too big.");
+                    }
+
+                    tempFile = await Task.Run(() => Normalize(bytes));
+                }
+                else if (!string.IsNullOrEmpty(token))
                 {
                     if (!tokens.TryGetValue(token, out var source) || !File.Exists(source))
                     {

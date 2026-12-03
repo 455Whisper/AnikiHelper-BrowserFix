@@ -375,6 +375,30 @@ object Remote {
         return null
     }
 
+    /**
+     * Sends a photo from the phone's gallery to Playnite as the cover or background.
+     * Returns null when it worked, else the reason.
+     */
+    suspend fun uploadImage(context: Context, id: String, kind: String, uri: android.net.Uri): String? {
+        val bytes = withContext(Dispatchers.IO) { prepareUpload(context, uri) } ?: return "Couldn't read that photo."
+        val data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val reply = request(JSONObject().put("t", "setImage").put("id", id).put("kind", kind).put("data", data), 120_000)
+            ?: return "No answer from the PC."
+        if (!reply.optBoolean("ok")) return reply.optString("error").ifEmpty { "Playnite didn't take the photo." }
+        applyEdit(reply)
+        return null
+    }
+
+    /** JPEG/PNG up to 8 MB go as they are; anything else (HEIC, huge photos) becomes a JPEG up to 3840 px. */
+    private fun prepareUpload(context: Context, uri: android.net.Uri): ByteArray? {
+        val raw = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return null
+        val jpeg = raw.size > 3 && raw[0] == 0xFF.toByte() && raw[1] == 0xD8.toByte()
+        val png = raw.size > 8 && raw[0] == 0x89.toByte() && raw[1] == 0x50.toByte() && raw[2] == 0x4E.toByte()
+        if ((jpeg || png) && raw.size <= 8 * 1024 * 1024) return raw
+        val bitmap = Images.decodeSampled(raw, 3840) ?: return null
+        return java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+    }
+
     /** Removes the game from Playnite's library. Returns null when it worked, else the reason. */
     suspend fun removeGame(id: String): String? {
         val reply = request(JSONObject().put("t", "remove").put("id", id)) ?: return "No answer from the PC."

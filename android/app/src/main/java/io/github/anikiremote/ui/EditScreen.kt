@@ -2,6 +2,9 @@ package io.github.anikiremote.ui
 
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +87,25 @@ fun EditScreen(id: String, state: ConnState, onBack: () -> Unit, onPick: (kind: 
     LaunchedEffect(id, d?.coverStamp, state) { cover = Remote.bigCover(id, d?.coverStamp) }
     LaunchedEffect(id, d?.bgStamp, state) { background = Remote.background(id, d?.bgStamp) }
 
+    var uploading by remember { mutableStateOf<String?>(null) }
+    fun upload(kind: String, uri: android.net.Uri?) {
+        if (uri == null) return
+        uploading = kind
+        scope.launch {
+            val problem = Remote.uploadImage(context, id, kind, uri)
+            uploading = null
+            if (problem == null) {
+                Remote.details(id)?.let { details = it }
+                Toast.makeText(context, if (kind == "background") "Background updated" else "Cover updated", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { upload("cover", it) }
+    val pickBackground = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { upload("background", it) }
+    val photosOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+
     val changed = d != null && (name.trim() != d.name || description.trim() != d.description.trim())
 
     Column(Modifier.fillMaxSize()) {
@@ -137,8 +160,11 @@ fun EditScreen(id: String, state: ConnState, onBack: () -> Unit, onPick: (kind: 
                 Picture(cover, Modifier.width(110.dp).height(156.dp)) { if (connected) onPick("cover") }
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Button(onClick = { onPick("cover") }, enabled = connected) { Text("Change cover") }
-                    Text("Search SteamGridDB, your Playnite sources or Google.", color = TextDim, fontSize = 12.sp)
+                    Button(onClick = { onPick("cover") }, enabled = connected && uploading == null) { Text("Search for a cover") }
+                    OutlinedButton(onClick = { pickCover.launch(photosOnly) }, enabled = connected && uploading == null) {
+                        Text(if (uploading == "cover") "Uploading..." else "Upload from gallery")
+                    }
+                    Text("Search SteamGridDB, your Playnite sources or Google, or use a photo from this phone.", color = TextDim, fontSize = 12.sp)
                 }
             }
 
@@ -147,7 +173,13 @@ fun EditScreen(id: String, state: ConnState, onBack: () -> Unit, onPick: (kind: 
             Spacer(Modifier.height(6.dp))
             Picture(background, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { if (connected) onPick("background") }
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { onPick("background") }, enabled = connected) { Text("Change background") }
+            Row {
+                Button(onClick = { onPick("background") }, enabled = connected && uploading == null) { Text("Search") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { pickBackground.launch(photosOnly) }, enabled = connected && uploading == null) {
+                    Text(if (uploading == "background") "Uploading..." else "Upload from gallery")
+                }
+            }
 
             Spacer(Modifier.height(18.dp))
             OutlinedTextField(

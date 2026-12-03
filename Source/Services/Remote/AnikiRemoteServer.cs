@@ -219,7 +219,8 @@ namespace AnikiHelper.Services.Remote
                             continue;
                         }
 
-                        if (line.Length > 64 * 1024)
+                        // Big enough for a photo uploaded from the phone (base64), small enough to be sane.
+                        if (line.Length > 40 * 1024 * 1024)
                         {
                             break;
                         }
