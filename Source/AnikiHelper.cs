@@ -10957,17 +10957,22 @@ namespace AnikiHelper
                 // Directions take exactly one route, so one tap is one move:
                 // - Aniki's own screens (overlay, web browser, Spotify panel, visualizer) navigate
                 //   from the controller event plugins get, so they get only that (below).
-                // - Playnite's own views move focus with arrow keys, so they get an arrow key
-                //   (raised inside WPF, in order) and the plugin event, but no native controller
-                //   event, which could move the selection a second time.
+                // - Playnite's own views get a plain arrow key press, exactly like a keyboard,
+                //   and nothing else.
                 var anikiSurface =
                     inGameOverlayService?.IsOverlayVisible == true ||
                     webBrowserService?.IsOpen == true ||
                     spotifyPanelService?.IsOpen == true ||
                     visualizerService?.IsOpen == true;
+                if (pressed)
+                {
+                    StartRemoteInputDiagnostics(name, anikiSurface ? "plugin event" : "arrow key");
+                }
+
                 if (!anikiSurface)
                 {
-                    RaisePlayniteArrowKey(arrow, pressed);
+                    global::AnikiHelper.Services.Remote.RemoteInput.Key(arrow, pressed);
+                    return;
                 }
             }
             else
@@ -10980,6 +10985,55 @@ namespace AnikiHelper
             {
                 OnControllerButtonStateChanged(args);
             }
+        }
+
+        // For a second after each phone D-pad press, log every key / controller event Playnite
+        // routes, so a double move shows up in extensions.log with where both moves came from.
+        private DateTime remoteDiagnosticsUntilUtc;
+        private bool remoteDiagnosticsHooked;
+
+        private void StartRemoteInputDiagnostics(string button, string route)
+        {
+            remoteDiagnosticsUntilUtc = DateTime.UtcNow.AddMilliseconds(1200);
+            logger?.Info($"[AnikiHelper][Remote][Diag] Phone pressed {button} -> {route}. Focus: {Keyboard.FocusedElement?.GetType().Name ?? "none"}.");
+            if (remoteDiagnosticsHooked)
+            {
+                return;
+            }
+
+            remoteDiagnosticsHooked = true;
+            InputManager.Current.PostProcessInput += (sender, e) =>
+            {
+                try
+                {
+                    if (DateTime.UtcNow > remoteDiagnosticsUntilUtc)
+                    {
+                        return;
+                    }
+
+                    var input = e.StagingItem?.Input;
+                    if (input == null)
+                    {
+                        return;
+                    }
+
+                    var typeName = input.GetType().Name;
+                    var key = input as KeyEventArgs;
+                    var isController = typeName == "GameControllerInputEventArgs";
+                    if (!isController && (key == null || (key.RoutedEvent != Keyboard.KeyDownEvent && key.RoutedEvent != Keyboard.PreviewKeyDownEvent)))
+                    {
+                        return;
+                    }
+
+                    var detail = isController
+                        ? "controller " + GetRuntimePropertyText(input, "Button") + " " + GetRuntimePropertyText(input, "ButtonState")
+                        : key.RoutedEvent.Name + " " + key.Key + (key.IsRepeat ? " (repeat)" : string.Empty);
+                    logger?.Info($"[AnikiHelper][Remote][Diag]   {detail} | handled={input.Handled} | target={(input.OriginalSource ?? input.Source)?.GetType().Name ?? "none"}");
+                }
+                catch
+                {
+                }
+            };
         }
 
         private static Type playniteControllerInputType;
