@@ -19,6 +19,16 @@ object Prefs {
     fun lastWidgetStatus(context: Context): String? = sp(context).getString("widgetStatus", null)
     fun touchpadSpeed(context: Context): Float = sp(context).getFloat("touchpadSpeed", 1.0f)
 
+    fun liveWidget(context: Context): Boolean = sp(context).getBoolean("liveWidget", true)
+    fun setLiveWidget(context: Context, on: Boolean) = sp(context).edit().putBoolean("liveWidget", on).apply()
+    fun widgetContext(context: Context): String = sp(context).getString("ctx", null) ?: "hub"
+    fun widgetLabel(context: Context): String = sp(context).getString("ctxLabel", null) ?: ""
+    fun saveContext(context: Context, c: String, label: String) {
+        sp(context).edit().putString("ctx", c).putString("ctxLabel", label).apply()
+    }
+    fun askedNotifications(context: Context): Boolean = sp(context).getBoolean("askedNotif", false)
+    fun setAskedNotifications(context: Context) = sp(context).edit().putBoolean("askedNotif", true).apply()
+
     fun isPaired(context: Context): Boolean = host(context) != null && token(context) != null
 
     fun savePairing(context: Context, host: String, port: Int, token: String, pcName: String?, mac: String?) {

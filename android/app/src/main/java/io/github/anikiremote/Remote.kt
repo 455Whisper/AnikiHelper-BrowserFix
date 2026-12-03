@@ -70,6 +70,23 @@ object Remote {
     private var lastWidgetUpdate = 0L
     private var lastWidgetJson: String? = null
 
+    private val holders = HashSet<String>()
+
+    /** Keeps the connection open while someone (the app screen, the live widget) needs it. */
+    @Synchronized
+    fun acquire(context: Context, who: String) {
+        holders.add(who)
+        start(context)
+    }
+
+    @Synchronized
+    fun release(who: String) {
+        holders.remove(who)
+        if (holders.isEmpty()) stop()
+    }
+
+    val isConnected: Boolean get() = _state.value == ConnState.Connected
+
     fun start(context: Context) {
         app = context.applicationContext
         if (running) return
@@ -144,6 +161,7 @@ object Remote {
                 if (o.optBoolean("ok")) {
                     Prefs.saveInfo(app, o.optString("name", ""), o.optString("mac", ""))
                     _state.value = ConnState.Connected
+                    send(JSONObject().put("t", "watch"))
                     requestStatus()
                 } else {
                     _state.value = ConnState.Unpaired
@@ -175,6 +193,16 @@ object Remote {
                         }
                     }
                     _coverVersion.value = _coverVersion.value + 1
+                }
+            }
+            "context" -> {
+                val c = o.optString("c", "hub")
+                val label = o.optString("label", "")
+                val changed = c != Prefs.widgetContext(app) || label != Prefs.widgetLabel(app)
+                Prefs.saveContext(app, c, label)
+                if (changed) {
+                    Thread { RemoteWidget.redraw(app) }.start()
+                    requestStatus()
                 }
             }
             "error" -> if (o.optString("error") == "unpaired") {

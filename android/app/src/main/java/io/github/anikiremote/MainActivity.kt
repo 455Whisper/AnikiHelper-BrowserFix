@@ -1,6 +1,13 @@
 package io.github.anikiremote
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.MutableIntState
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -40,23 +47,48 @@ import io.github.anikiremote.ui.TouchpadScreen
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private val requestedTab = mutableIntStateOf(-1)
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedTab.intValue = intent?.getIntExtra(EXTRA_TAB, -1) ?: -1
         setContent {
             AnikiTheme {
-                AppRoot()
+                AppRoot(requestedTab)
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tab = intent.getIntExtra(EXTRA_TAB, -1)
+        if (tab >= 0) requestedTab.intValue = tab
+    }
+
     override fun onStart() {
         super.onStart()
-        Remote.start(this)
+        Remote.acquire(this, "ui")
+        LiveService.startIfWanted(this)
+        // The live widget's (quiet) notification needs this on Android 13+. Ask once.
+        if (Build.VERSION.SDK_INT >= 33 && Prefs.isPaired(this) && !Prefs.askedNotifications(this) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Prefs.setAskedNotifications(this)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        Remote.stop()
+        Remote.release("ui")
+    }
+
+    companion object {
+        const val EXTRA_TAB = "tab"
     }
 }
 
@@ -70,7 +102,7 @@ private val tabs = listOf(
 )
 
 @Composable
-private fun AppRoot() {
+private fun AppRoot(requestedTab: MutableIntState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var paired by remember { mutableStateOf(Prefs.isPaired(context)) }
     val state by Remote.state.collectAsState()
@@ -86,6 +118,7 @@ private fun AppRoot() {
     if (!paired) {
         PairScreen(onPaired = {
             Remote.restart(context)
+            LiveService.startIfWanted(context)
             paired = true
         })
         return
@@ -103,6 +136,13 @@ private fun AppRoot() {
     }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(requestedTab.intValue) {
+        val wanted = requestedTab.intValue
+        if (wanted in tabs.indices) {
+            tab = wanted
+            requestedTab.intValue = -1
+        }
+    }
     Scaffold(
         containerColor = Bg,
         bottomBar = {
@@ -124,10 +164,10 @@ private fun AppRoot() {
                 1 -> TouchpadScreen(state)
                 2 -> LibraryScreen(state)
                 else -> SettingsScreen(state, onForget = {
-                    Remote.stop()
+                    LiveService.stop(context)
                     Prefs.forget(context)
+                    Remote.restart(context)
                     paired = false
-                    Remote.start(context)
                 })
             }
         }

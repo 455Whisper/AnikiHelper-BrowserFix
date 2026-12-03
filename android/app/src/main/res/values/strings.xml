@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Aniki Remote</string>
     <string name="widget_name">Aniki Remote</string>
-    <string name="widget_description">Now playing, overlay, Spotify and wake-PC buttons</string>
+    <string name="widget_description">Follows your PC: D-pad in the library, touchpad in the browser, Guide in games</string>
 </resources>

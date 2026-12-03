@@ -10612,7 +10612,8 @@ namespace AnikiHelper
                             try { PlayniteApi?.StartGame(id); }
                             catch (Exception ex) { logger?.Warn(ex, "[AnikiHelper][Remote] Launch failed."); }
                         },
-                        Quit = () => inGameOverlayService?.ConfirmQuitGame()
+                        Quit = () => inGameOverlayService?.ConfirmQuitGame(),
+                        Context = RemoteContext
                     });
                 remoteServer.Start();
             }
@@ -10656,6 +10657,70 @@ namespace AnikiHelper
                 ["last"] = RemoteGameJson(last),
                 ["overlay"] = inGameOverlayService?.IsOverlayVisible == true
             };
+        }
+
+        /// <summary>
+        /// What's in front on the PC, so the phone widget can switch layouts:
+        /// "browser" (web page: touchpad), "hub" (Playnite, visualizer, Spotify panel, browser home,
+        /// YouTube TV: D-pad), "game" (a game or the overlay: D-pad + Guide), "desktop" (touchpad).
+        /// </summary>
+        private Newtonsoft.Json.Linq.JObject RemoteContext()
+        {
+            string c;
+            string label;
+            var running = PlayniteApi?.Database?.Games?.FirstOrDefault(g => g != null && (g.IsRunning || g.IsLaunching));
+            var playniteFront = IsPlayniteForegroundWindow();
+
+            if (webBrowserService?.IsOpen == true)
+            {
+                if (webBrowserService.IsShowingYouTubeTv)
+                {
+                    c = "hub";
+                    label = "YouTube";
+                }
+                else if (webBrowserService.IsHomeControllerNavigationActive)
+                {
+                    c = "hub";
+                    label = "Browser home";
+                }
+                else
+                {
+                    c = "browser";
+                    label = "Web browser";
+                }
+            }
+            else if (inGameOverlayService?.IsOverlayVisible == true)
+            {
+                c = "game";
+                label = "Overlay";
+            }
+            else if (visualizerService?.IsOpen == true)
+            {
+                c = "hub";
+                label = "Visualizer";
+            }
+            else if (spotifyPanelService?.IsOpen == true)
+            {
+                c = "hub";
+                label = "Spotify";
+            }
+            else if (running != null && !playniteFront)
+            {
+                c = "game";
+                label = running.Name ?? "In game";
+            }
+            else if (playniteFront)
+            {
+                c = "hub";
+                label = "Library";
+            }
+            else
+            {
+                c = running != null ? "game" : "desktop";
+                label = running != null ? (running.Name ?? "In game") : "Desktop";
+            }
+
+            return new Newtonsoft.Json.Linq.JObject { ["c"] = c, ["label"] = label };
         }
 
         private Newtonsoft.Json.Linq.JArray RemoteLibrary()

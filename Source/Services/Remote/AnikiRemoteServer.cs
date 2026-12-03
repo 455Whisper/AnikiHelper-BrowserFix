@@ -31,6 +31,7 @@ namespace AnikiHelper.Services.Remote
         public Func<Guid, string> CoverPath;         // full path of a game's cover image
         public Action<Guid> Launch;
         public Action Quit;
+        public Func<JObject> Context;                 // {c: "hub"|"game"|"browser"|"desktop", label}
     }
 
     /// <summary>
@@ -60,6 +61,11 @@ namespace AnikiHelper.Services.Remote
         private DateTime pairExpiresUtc;
         private int pairTries;
         private Window pairWindow;
+
+        // Phones that asked to be told when the PC's context changes (live widget).
+        private readonly List<Session> watchers = new List<Session>();
+        private DispatcherTimer contextTimer;
+        private string lastContext;
 
         public AnikiRemoteServer(ILogger logger, string dataDirectory, RemoteHooks hooks)
         {
@@ -183,6 +189,7 @@ namespace AnikiHelper.Services.Remote
 
         private sealed class Session
         {
+            public bool Watching;
             public TcpClient Client;
             public StreamWriter Writer;
             public readonly object WriteLock = new object();
@@ -243,6 +250,11 @@ namespace AnikiHelper.Services.Remote
             }
             finally
             {
+                lock (watchers)
+                {
+                    watchers.Remove(session);
+                }
+
                 // A dropped connection must not leave a button held down.
                 if (session.Held.Count > 0)
                 {
@@ -506,6 +518,32 @@ namespace AnikiHelper.Services.Remote
                     OnUi(() => hooks.Quit?.Invoke());
                     reply(new JObject { ["t"] = "quit", ["ok"] = true });
                     return;
+
+                case "watch":
+                    {
+                        lock (watchers)
+                        {
+                            if (!session.Watching)
+                            {
+                                session.Watching = true;
+                                watchers.Add(session);
+                            }
+                        }
+
+                        JObject current = null;
+                        OnUi(() =>
+                        {
+                            EnsureContextTimer();
+                            current = hooks.Context?.Invoke();
+                        });
+                        if (current != null)
+                        {
+                            current["t"] = "context";
+                            reply(current);
+                        }
+
+                        return;
+                    }
 
                 case "unpair":
                     lock (tokensLock)
@@ -816,6 +854,67 @@ namespace AnikiHelper.Services.Remote
             {
                 logger?.Warn(ex, "[AnikiHelper][Remote] Couldn't save the paired phones list.");
             }
+        }
+
+        // ======================= live context =======================
+
+        /// <summary>UI thread. Checks what's in front every 400 ms while a phone is watching.</summary>
+        private void EnsureContextTimer()
+        {
+            if (contextTimer != null)
+            {
+                return;
+            }
+
+            contextTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
+            contextTimer.Tick += (s, e) =>
+            {
+                List<Session> targets;
+                lock (watchers)
+                {
+                    targets = watchers.ToList();
+                }
+
+                if (targets.Count == 0 || cancel.IsCancellationRequested)
+                {
+                    contextTimer.Stop();
+                    contextTimer = null;
+                    lastContext = null;
+                    return;
+                }
+
+                JObject context;
+                try
+                {
+                    context = hooks.Context?.Invoke();
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (context == null)
+                {
+                    return;
+                }
+
+                var key = context.ToString(Formatting.None);
+                if (key == lastContext)
+                {
+                    return;
+                }
+
+                lastContext = key;
+                context["t"] = "context";
+                Task.Run(() =>
+                {
+                    foreach (var session in targets)
+                    {
+                        Send(session, context);
+                    }
+                });
+            };
+            contextTimer.Start();
         }
 
         // ======================= threading =======================
