@@ -74,6 +74,24 @@ namespace AnikiHelper.Services.Remote
                 case "setImage":
                     return game == null ? Fail(type, "game not found") : await SetImage(game, m);
 
+                case "remove":
+                    {
+                        if (game == null)
+                        {
+                            return Fail("removed", "game not found");
+                        }
+
+                        if (game.IsRunning || game.IsLaunching)
+                        {
+                            return Fail("removed", "Close the game first.");
+                        }
+
+                        var removedName = game.Name;
+                        api.Database.Games.Remove(game.Id);
+                        logger?.Info($"[AnikiHelper][Remote] Phone removed '{removedName}' from the library.");
+                        return new JObject { ["t"] = "removed", ["ok"] = true, ["id"] = id.ToString() };
+                    }
+
                 case "metaImages":
                     return game == null ? Fail(type, "game not found") : await MetadataImages(game, Kind(m));
 
@@ -144,6 +162,7 @@ namespace AnikiHelper.Services.Remote
                 ["release"] = game.ReleaseDate.HasValue ? game.ReleaseDate.Value.ToString() : string.Empty,
                 ["completion"] = game.CompletionStatus?.Name ?? string.Empty,
                 ["source"] = game.Source?.Name ?? string.Empty,
+                ["installDir"] = InstallFolder(game),
                 ["platforms"] = Names(game.Platforms),
                 ["genres"] = Names(game.Genres),
                 ["developers"] = Names(game.Developers),
@@ -155,6 +174,24 @@ namespace AnikiHelper.Services.Remote
                 ["cs"] = Stamp(game.CoverImage),
                 ["bs"] = Stamp(game.BackgroundImage)
             };
+        }
+
+        private string InstallFolder(Game game)
+        {
+            if (string.IsNullOrWhiteSpace(game.InstallDirectory))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                // Paths can hold variables such as {PlayniteDir}.
+                return api.ExpandGameVariables(game, game.InstallDirectory) ?? game.InstallDirectory;
+            }
+            catch
+            {
+                return game.InstallDirectory;
+            }
         }
 
         public static string HtmlToText(string html)

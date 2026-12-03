@@ -57,6 +57,14 @@ object Store {
     fun decode(file: File?): Bitmap? =
         if (file == null || !file.exists()) null else runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
 
+    /** Forget everything saved for one game (it was removed from the library). */
+    fun removeGame(context: Context, id: String) {
+        File(dir(context, "details"), "$id.json").delete()
+        listOf("covers", "backgrounds").forEach { folder ->
+            dir(context, folder).listFiles { f -> f.name.startsWith("${id}_") }?.forEach { it.delete() }
+        }
+    }
+
     /** Space used by saved covers, backgrounds and details, in bytes. */
     fun size(context: Context): Long =
         listOf("covers", "backgrounds", "details").sumOf { name ->

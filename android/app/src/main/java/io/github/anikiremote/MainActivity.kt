@@ -156,7 +156,7 @@ private fun AppRoot(requestedTab: MutableIntState) {
                     gameId = it
                     page = Page.Game
                 })
-                Page.Game -> GameScreen(gameId, state, onBack = { back() }, onEdit = { page = Page.Edit })
+                Page.Game -> GameScreen(gameId, state, onBack = { back() }, onEdit = { page = Page.Edit }, onRemoved = { page = Page.Library })
                 Page.Edit -> EditScreen(gameId, state, onBack = { back() }, onPick = {
                     pickKind = it
                     page = Page.Picker

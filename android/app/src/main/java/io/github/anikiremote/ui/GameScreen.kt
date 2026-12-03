@@ -1,6 +1,15 @@
 package io.github.anikiremote.ui
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.launch
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +66,7 @@ import io.github.anikiremote.formatWhen
 
 /** A game's page: background, cover, stats and description, with Play and Edit. Works offline from saved data. */
 @Composable
-fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> Unit) {
+fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> Unit, onRemoved: () -> Unit) {
     val library by Remote.library.collectAsState()
     val coverVersion by Remote.coverVersion.collectAsState()
     val item = library?.firstOrNull { it.id == id }
@@ -65,6 +74,10 @@ fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> U
     var background by remember(id) { mutableStateOf<Bitmap?>(null) }
     var bigCover by remember(id) { mutableStateOf<Bitmap?>(null) }
     var descriptionOpen by remember(id) { mutableStateOf(false) }
+    var confirmRemove by remember(id) { mutableStateOf(false) }
+    var removing by remember(id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(id, state) {
         if (state == ConnState.Connected) Remote.details(id)?.let { details = it }
@@ -189,6 +202,12 @@ fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> U
                 InfoLine("Publisher", d.publishers)
                 InfoLine("Series", d.series)
                 InfoLine("Platform", d.platforms)
+                if (d.installDir.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text("Install folder", color = TextDim, fontSize = 13.sp, modifier = Modifier.width(92.dp))
+                        SelectionContainer { Text(d.installDir, fontSize = 13.sp) }
+                    }
+                }
 
                 if (d.description.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -208,7 +227,48 @@ fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> U
                     }
                 }
             }
+
+            Spacer(Modifier.height(24.dp))
+            OutlinedButton(
+                onClick = { confirmRemove = true },
+                enabled = state == ConnState.Connected && !removing,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = null, tint = AccentPink)
+                Spacer(Modifier.width(8.dp))
+                Text("Remove from library", color = AccentPink)
+            }
         }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove $name?") },
+            text = {
+                Text(
+                    "It's taken out of your Playnite library. The game's files stay on the PC; nothing is uninstalled. " +
+                        "Games from Steam, Epic and other stores can come back the next time Playnite updates that library."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    removing = true
+                    scope.launch {
+                        val problem = Remote.removeGame(id)
+                        removing = false
+                        if (problem == null) {
+                            Toast.makeText(context, "Removed $name", Toast.LENGTH_SHORT).show()
+                            onRemoved()
+                        } else {
+                            Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("Remove", color = AccentPink) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
+        )
     }
 }
 

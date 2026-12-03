@@ -375,6 +375,18 @@ object Remote {
         return null
     }
 
+    /** Removes the game from Playnite's library. Returns null when it worked, else the reason. */
+    suspend fun removeGame(id: String): String? {
+        val reply = request(JSONObject().put("t", "remove").put("id", id)) ?: return "No answer from the PC."
+        if (!reply.optBoolean("ok")) return reply.optString("error").ifEmpty { "Couldn't remove it." }
+        Store.removeGame(app, id)
+        covers.remove(id)
+        _library.value = _library.value?.filter { it.id != id }
+        _filters.value = _filters.value.map { f -> f.copy(ids = f.ids.filter { it != id }) }
+        requestLibrary()
+        return null
+    }
+
     /** After an edit: remember the new details and refresh the list (names, cover stamps). */
     fun applyEdit(reply: JSONObject) {
         val id = reply.optString("id")
