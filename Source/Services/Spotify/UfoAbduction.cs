@@ -89,12 +89,31 @@ namespace AnikiHelper.Services.Spotify
         private static readonly Dictionary<string, Data> Cache = new Dictionary<string, Data>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, Task<bool>> Loading = new Dictionary<string, Task<bool>>(StringComparer.OrdinalIgnoreCase);
         private readonly Image beamImage = new Image { IsHitTestVisible = false };
-        private readonly Dictionary<int, BitmapSource> tinted = new Dictionary<int, BitmapSource>();
+        private Dictionary<int, BitmapSource> tinted = new Dictionary<int, BitmapSource>();
         private Color? beamColor;     // null = mint green
         private bool beamColorSet;
         private bool ufoGreen;        // yellow beam: the (yellow) UFO turns green so it stands out
-        private readonly Dictionary<BitmapSource, BitmapSource> greenUfo = new Dictionary<BitmapSource, BitmapSource>();
-        private readonly Dictionary<BitmapSource, BitmapSource> flameTinted = new Dictionary<BitmapSource, BitmapSource>();
+        private Dictionary<BitmapSource, BitmapSource> greenUfo = new Dictionary<BitmapSource, BitmapSource>();
+        private Dictionary<BitmapSource, BitmapSource> flameTinted = new Dictionary<BitmapSource, BitmapSource>();
+
+        // When the card's colour arrives (or changes) mid-animation, the old colouring fades into
+        // the new one instead of snapping: the old-colour frame sits underneath while the new one
+        // fades in on top. The same shapes, so only the colour blends.
+        private const double ColourFadeMs = 700;
+        private sealed class TintState
+        {
+            public Color? Colour;
+            public bool Set;
+            public bool UfoGreen;
+            public Dictionary<int, BitmapSource> Beam;
+            public Dictionary<BitmapSource, BitmapSource> Green;
+            public Dictionary<BitmapSource, BitmapSource> Flame;
+        }
+
+        private TintState fadeFrom;
+        private double fadeStartMs;
+        private readonly Image fadeFrameImage = new Image { IsHitTestVisible = false };
+        private readonly Image fadeBeamImage = new Image { IsHitTestVisible = false };
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
@@ -182,6 +201,7 @@ namespace AnikiHelper.Services.Spotify
         {
             this.layer = layer;
             RenderOptions.SetBitmapScalingMode(frameImage, BitmapScalingMode.HighQuality);
+            RenderOptions.SetBitmapScalingMode(fadeFrameImage, BitmapScalingMode.HighQuality);
             RenderOptions.SetBitmapScalingMode(ufoImage, BitmapScalingMode.HighQuality);
             var group = new TransformGroup();
             group.Children.Add(ufoTilt);
@@ -455,6 +475,12 @@ namespace AnikiHelper.Services.Spotify
             layer.Children.Clear();
             layer.Width = data.Width;
             layer.Height = data.Height;
+            fadeFrom = null;
+            frameImage.Opacity = 1;
+            beamImage.Opacity = 1;
+            fadeFrameImage.Visibility = Visibility.Collapsed;
+            fadeBeamImage.Visibility = Visibility.Collapsed;
+            layer.Children.Add(fadeFrameImage);
             layer.Children.Add(frameImage);
             if (data.HasStream)
             {
@@ -471,6 +497,7 @@ namespace AnikiHelper.Services.Spotify
                 layer.Children.Add(streamCanvas);
             }
             beamImage.Visibility = Visibility.Collapsed;
+            layer.Children.Add(fadeBeamImage);
             layer.Children.Add(beamImage);
             ufoImage.Visibility = Visibility.Collapsed;
             if (hasPath)
@@ -487,6 +514,10 @@ namespace AnikiHelper.Services.Spotify
 
             layer.Visibility = Visibility.Visible;
             shownFrame = -2;
+            beamColorSet = false; // the first SetBeamColor of a run applies straight away, no fade
+            tinted.Clear();
+            greenUfo.Clear();
+            flameTinted.Clear();
             clock = Stopwatch.StartNew();
             Render();
             return true;
@@ -504,6 +535,7 @@ namespace AnikiHelper.Services.Spotify
             frameImage.Source = null;
             beamImage.Source = null;
             ufoImage.Source = null;
+            EndColourFade();
             foreach (var part in streamParts)
             {
                 part.Data = null;
@@ -532,6 +564,26 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
+            if (fadeFrom != null)
+            {
+                var k = (t - fadeStartMs) / ColourFadeMs;
+                if (k >= 1)
+                {
+                    EndColourFade();
+                }
+                else
+                {
+                    k = Math.Max(0, k);
+                    k = k * k * (3 - 2 * k); // smooth in and out
+                    frameImage.Opacity = k;
+                    beamImage.Opacity = k;
+                    if (data.HasStream)
+                    {
+                        streamColoursDirty = true;
+                    }
+                }
+            }
+
             if (data.HasStream)
             {
                 ShowStream(t);
@@ -539,10 +591,15 @@ namespace AnikiHelper.Services.Spotify
                 if (t < 0)
                 {
                     frameImage.Visibility = Visibility.Hidden; // the stream is still falling towards the card
+                    fadeFrameImage.Visibility = Visibility.Collapsed;
                     return;
                 }
 
                 frameImage.Visibility = Visibility.Visible;
+                if (fadeFrom != null)
+                {
+                    fadeFrameImage.Visibility = Visibility.Visible;
+                }
             }
 
             var elapsed = 0.0;
@@ -607,9 +664,28 @@ namespace AnikiHelper.Services.Spotify
             }
 
             streamColoursDirty = false;
+            var k = 1.0;
+            if (fadeFrom != null && clock != null)
+            {
+                k = Math.Max(0, Math.Min(1, (clock.Elapsed.TotalMilliseconds - fadeStartMs) / ColourFadeMs));
+                k = k * k * (3 - 2 * k);
+            }
+
             for (var i = 0; i < streamParts.Length && i < data.StreamColors.Length; i++)
             {
-                var brush = new SolidColorBrush(data.WaterTint ? WaterTintColour(data.StreamColors[i]) : data.StreamColors[i]);
+                var c = data.StreamColors[i];
+                var colour = data.WaterTint ? WaterTintColour(c) : c;
+                if (k < 1 && data.WaterTint)
+                {
+                    var from = WithTint(fadeFrom, () => WaterTintColour(c));
+                    colour = Color.FromArgb(
+                        (byte)Math.Round(from.A + (colour.A - from.A) * k),
+                        (byte)Math.Round(from.R + (colour.R - from.R) * k),
+                        (byte)Math.Round(from.G + (colour.G - from.G) * k),
+                        (byte)Math.Round(from.B + (colour.B - from.B) * k));
+                }
+
+                var brush = new SolidColorBrush(colour);
                 brush.Freeze();
                 streamParts[i].Fill = brush;
             }
@@ -837,10 +913,38 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
+            if (clock != null && data != null && (shownFrame >= 0 || data.HasStream) && beamColorSet)
+            {
+                // Playing: fade from what's on screen now. A second change mid-fade starts again
+                // from the colour it was fading from (close enough, and nothing jumps).
+                if (fadeFrom == null)
+                {
+                    fadeFrom = new TintState
+                    {
+                        Colour = beamColor,
+                        Set = beamColorSet,
+                        UfoGreen = ufoGreen,
+                        Beam = tinted,
+                        Green = greenUfo,
+                        Flame = flameTinted
+                    };
+                }
+
+                fadeStartMs = clock.Elapsed.TotalMilliseconds;
+                tinted = new Dictionary<int, BitmapSource>();
+                greenUfo = new Dictionary<BitmapSource, BitmapSource>();
+                flameTinted = new Dictionary<BitmapSource, BitmapSource>();
+                frameImage.Opacity = 0;
+                beamImage.Opacity = 0;
+            }
+            else
+            {
+                tinted.Clear();
+                flameTinted.Clear();
+            }
+
             beamColorSet = true;
             beamColor = accent;
-            tinted.Clear();
-            flameTinted.Clear();
             streamColoursDirty = true;
 
             var wasGreen = ufoGreen;
@@ -883,21 +987,93 @@ namespace AnikiHelper.Services.Spotify
                 Canvas.SetLeft(beamImage, beam.X);
                 Canvas.SetTop(beamImage, beam.Y);
                 beamImage.Visibility = Visibility.Visible;
+                if (fadeFrom != null)
+                {
+                    var beamIndex = index;
+                    var old = WithTint(fadeFrom, () => Tinted(beamIndex, beam));
+                    fadeBeamImage.Source = old;
+                    fadeBeamImage.Width = old.PixelWidth;
+                    fadeBeamImage.Height = old.PixelHeight;
+                    Canvas.SetLeft(fadeBeamImage, beam.X);
+                    Canvas.SetTop(fadeBeamImage, beam.Y);
+                    fadeBeamImage.Visibility = Visibility.Visible;
+                }
+
                 index = beam.Base; // the frame without its beam goes underneath
             }
             else
             {
                 beamImage.Visibility = Visibility.Collapsed;
+                fadeBeamImage.Visibility = Visibility.Collapsed;
             }
 
             var frame = data.Frames[index];
-            frameImage.Source = data.CardEffect
-                ? (data.WaterTint ? WaterColour(frame.Image) : FlameColour(frame.Image))
-                : UfoColour(frame.Image);
+            frameImage.Source = FrameColour(frame.Image);
             frameImage.Width = frame.Image.PixelWidth;
             frameImage.Height = frame.Image.PixelHeight;
             Canvas.SetLeft(frameImage, frame.X);
             Canvas.SetTop(frameImage, frame.Y);
+            if (fadeFrom != null)
+            {
+                fadeFrameImage.Source = WithTint(fadeFrom, () => FrameColour(frame.Image));
+                fadeFrameImage.Width = frame.Image.PixelWidth;
+                fadeFrameImage.Height = frame.Image.PixelHeight;
+                Canvas.SetLeft(fadeFrameImage, frame.X);
+                Canvas.SetTop(fadeFrameImage, frame.Y);
+                fadeFrameImage.Visibility = frameImage.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private BitmapSource FrameColour(BitmapSource image)
+        {
+            return data.CardEffect
+                ? (data.WaterTint ? WaterColour(image) : FlameColour(image))
+                : UfoColour(image);
+        }
+
+        /// <summary>Runs f with the colouring state swapped to t (its own caches), then swaps back.</summary>
+        private T WithTint<T>(TintState t, Func<T> f)
+        {
+            var colour = beamColor;
+            var set = beamColorSet;
+            var green = ufoGreen;
+            var beam = tinted;
+            var greenCache = greenUfo;
+            var flame = flameTinted;
+            beamColor = t.Colour;
+            beamColorSet = t.Set;
+            ufoGreen = t.UfoGreen;
+            tinted = t.Beam;
+            greenUfo = t.Green;
+            flameTinted = t.Flame;
+            try
+            {
+                return f();
+            }
+            finally
+            {
+                beamColor = colour;
+                beamColorSet = set;
+                ufoGreen = green;
+                tinted = beam;
+                greenUfo = greenCache;
+                flameTinted = flame;
+            }
+        }
+
+        private void EndColourFade()
+        {
+            fadeFrom = null;
+            frameImage.Opacity = 1;
+            beamImage.Opacity = 1;
+            fadeFrameImage.Source = null;
+            fadeBeamImage.Source = null;
+            fadeFrameImage.Visibility = Visibility.Collapsed;
+            fadeBeamImage.Visibility = Visibility.Collapsed;
+            if (data != null && data.HasStream)
+            {
+                streamColoursDirty = true;
+            }
         }
 
         /// <summary>The frame as is, or with the UFO's yellow/orange turned green.</summary>
