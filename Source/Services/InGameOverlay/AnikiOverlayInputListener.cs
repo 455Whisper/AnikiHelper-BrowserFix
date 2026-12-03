@@ -70,6 +70,17 @@ namespace AnikiHelper.Services.InGameOverlay
         private readonly HashSet<ControllerInput> sdlFallbackHeldButtons = new HashSet<ControllerInput>();
 
         private DispatcherTimer analogTimer;
+
+        // Guide is read straight from XInput (Xbox controllers): it works whichever window is in
+        // front and doesn't depend on Playnite forwarding the press, which it often doesn't while
+        // a game (or the Xbox Game Bar) has focus. While an XInput pad is connected it is the only
+        // source for Guide, so P10/SDL can't double a press or leave Guide stuck "held".
+        private const ushort XInputGuideBit = 0x0400;
+        private bool xinputAvailable = true;
+        private bool xinputGuideHeld;
+        private bool xinputHasPad;
+        private readonly bool[] xinputConnected = new bool[4];
+        private DateTime xinputNextRescanUtc = DateTime.MinValue;
         private bool isStarted;
         private bool analogBridgeAvailable = true;
         private bool analogBridgeSuccessLogged;
@@ -259,6 +270,17 @@ namespace AnikiHelper.Services.InGameOverlay
 
         private bool ProcessButtonTransition(ControllerInput button, ButtonTransition transition, string source)
         {
+            if (button == ControllerInput.Guide && xinputHasPad && !string.Equals(source, "XInput", StringComparison.Ordinal))
+            {
+                // XInput already reports this Guide press; swallow the copy when Guide is the shortcut.
+                return string.Equals(settings?.InGameOverlayControllerShortcut, "Guide", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (button == ControllerInput.Guide && transition.PressedNow)
+            {
+                logger?.Info($"[AnikiHelper][OverlayInput] Guide pressed. Source={source}, OverlayOpen={isOverlayVisible?.Invoke() == true}.");
+            }
+
             UpdatePressTimestamps(button, transition.PressedNow);
             UpdateLeftStickSoloCandidate(button, transition);
 
@@ -406,6 +428,8 @@ namespace AnikiHelper.Services.InGameOverlay
             {
                 return;
             }
+
+            PollXInputGuide();
 
             try
             {
@@ -833,6 +857,11 @@ namespace AnikiHelper.Services.InGameOverlay
 
         private bool IsHeld(ControllerInput button)
         {
+            if (button == ControllerInput.Guide && xinputHasPad)
+            {
+                return xinputGuideHeld;
+            }
+
             if (sdlFallbackHeldButtons.Contains(button))
             {
                 return true;
@@ -938,6 +967,15 @@ namespace AnikiHelper.Services.InGameOverlay
                 case ControllerInput.B:
                 case ControllerInput.Back:
                     routed = ControllerInput.B;
+                    break;
+
+                case ControllerInput.Guide:
+                    // Guide closes the overlay when Guide is what opens it.
+                    if (string.Equals(settings?.InGameOverlayControllerShortcut, "Guide", StringComparison.OrdinalIgnoreCase))
+                    {
+                        routed = ControllerInput.Guide;
+                    }
+
                     break;
             }
 
@@ -1589,6 +1627,104 @@ namespace AnikiHelper.Services.InGameOverlay
         {
             Stop();
         }
+
+        private void PollXInputGuide()
+        {
+            if (!xinputAvailable)
+            {
+                return;
+            }
+
+            try
+            {
+                var now = DateTime.UtcNow;
+                var rescan = now >= xinputNextRescanUtc;
+                if (rescan)
+                {
+                    // Asking an empty slot is slow, so empty slots are only re-checked every 2 s.
+                    xinputNextRescanUtc = now.AddSeconds(2);
+                }
+
+                var guide = false;
+                var anyPad = false;
+                for (uint i = 0; i < 4; i++)
+                {
+                    if (!xinputConnected[i] && !rescan)
+                    {
+                        continue;
+                    }
+
+                    XINPUT_STATE state;
+                    var connected = XInputGetStateEx(i, out state) == 0;
+                    xinputConnected[i] = connected;
+                    if (connected)
+                    {
+                        anyPad = true;
+                        guide |= (state.Gamepad.wButtons & XInputGuideBit) != 0;
+                    }
+                }
+
+                if (anyPad != xinputHasPad)
+                {
+                    xinputHasPad = anyPad;
+                    logger?.Info($"[AnikiHelper][OverlayInput] XInput Guide reader {(anyPad ? "active" : "idle (no Xbox pad)")}.");
+                    if (!anyPad)
+                    {
+                        if (xinputGuideHeld)
+                        {
+                            xinputGuideHeld = false;
+                        }
+
+                        return;
+                    }
+                }
+
+                if (!anyPad || guide == xinputGuideHeld)
+                {
+                    return;
+                }
+
+                xinputGuideHeld = guide;
+                ProcessButtonTransition(
+                    ControllerInput.Guide,
+                    new ButtonTransition { PressedNow = guide, ReleasedNow = !guide },
+                    "XInput");
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException || ex is BadImageFormatException)
+            {
+                xinputAvailable = false;
+                xinputHasPad = false;
+                xinputGuideHeld = false;
+                logger?.Warn(ex, "[AnikiHelper][OverlayInput] XInput isn't available; Guide comes from Playnite/SDL only.");
+            }
+            catch (Exception ex)
+            {
+                DebugLog(ex, "[AnikiHelper][OverlayInput] XInput Guide poll failed.");
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XINPUT_GAMEPAD
+        {
+            public ushort wButtons;
+            public byte bLeftTrigger;
+            public byte bRightTrigger;
+            public short sThumbLX;
+            public short sThumbLY;
+            public short sThumbRX;
+            public short sThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XINPUT_STATE
+        {
+            public uint dwPacketNumber;
+            public XINPUT_GAMEPAD Gamepad;
+        }
+
+        // Ordinal 100 is XInputGetStateEx: the same as XInputGetState but it includes the Guide button.
+        [DllImport("xinput1_4.dll", EntryPoint = "#100")]
+        private static extern uint XInputGetStateEx(uint dwUserIndex, out XINPUT_STATE pState);
 
         [DllImport("SDL2.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr SDL_GameControllerFromInstanceID(int joystickInstanceId);

@@ -1701,6 +1701,36 @@ namespace AnikiHelper.Services.InGameOverlay
         {
             OverlayDebugLog($"[OverlayInput] HandleOverlayControllerInput: {button}");
 
+            // Guide on an open overlay closes it straight away, whether or not the overlay has
+            // focus (the Xbox Game Bar / Steam can grab focus on the same press, which used to
+            // turn the first press into "bring to front" instead of "close").
+            if (button == ControllerInput.Guide)
+            {
+                System.Windows.Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (overlayWindow == null || !overlayWindow.IsVisible)
+                        {
+                            return;
+                        }
+
+                        if (DateTime.UtcNow - overlayShownUtc < TimeSpan.FromMilliseconds(400) || HasOpenCustomWindow())
+                        {
+                            return;
+                        }
+
+                        logger?.Info("[AnikiHelper][Overlay] Guide pressed with the overlay open: closing it.");
+                        HideOverlay();
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.Warn(ex, "[AnikiHelper][Overlay] Closing on Guide failed.");
+                    }
+                }), System.Windows.Threading.DispatcherPriority.Send);
+                return;
+            }
+
             // Let native D-pad input win, then use SDL as a short fallback.
             if (IsDPadButton(button))
             {
