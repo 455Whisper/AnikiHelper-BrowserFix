@@ -546,7 +546,7 @@ namespace AnikiHelper.Services.Spotify
         {
             var speed = data.StreamSpeed;
             var top = -streamGap + speed * Math.Max(0, t - data.StreamEndMs);   // the tail leaves the top of the screen
-            var bottom = Math.Min(6, -streamGap + speed * t);                   // the head falls; then it joins the frames
+            var bottom = Math.Min(0, -streamGap + speed * t);                   // the head falls; then it joins the frames
             if (streamGap <= 0 || bottom - top < 1)
             {
                 streamRect.Visibility = Visibility.Collapsed;
@@ -560,11 +560,14 @@ namespace AnikiHelper.Services.Spotify
             }
 
             double tw = data.StreamTile.PixelWidth, th = data.StreamTile.PixelHeight;
-            var phase = ((speed * t - top) % th + th) % th - th;            // texture moves down with the water
+            // Texture moves down with the water, lined up so the pattern (its breaks) arriving at the
+            // top of the animation matches the water drawn in the frames.
+            var phase = ((speed * t - top - streamGap) % th + th) % th - th;
             streamBrush.Viewport = new Rect(0, phase, tw, th);
             streamRect.Width = data.StreamWidth;
             streamRect.Height = bottom - top;
-            streamRect.RadiusX = streamRect.RadiusY = data.StreamWidth * 0.32;
+            // rounded head while it falls; square once it joins the water drawn in the frames (no notch at the join)
+            streamRect.RadiusX = streamRect.RadiusY = bottom < -2 ? data.StreamWidth * 0.32 : 0;
             Canvas.SetLeft(streamRect, data.StreamX - data.StreamWidth / 2);
             Canvas.SetTop(streamRect, top);
             streamRect.Visibility = Visibility.Visible;
