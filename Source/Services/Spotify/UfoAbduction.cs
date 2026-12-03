@@ -455,8 +455,10 @@ namespace AnikiHelper.Services.Spotify
             layer.Children.Clear();
             layer.Width = data.Width;
             layer.Height = data.Height;
+            layer.Children.Add(frameImage);
             if (data.HasStream)
             {
+                // the falling water goes in front of the pool / splash it lands in
                 streamCanvas.Children.Clear();
                 foreach (var part in streamParts)
                 {
@@ -468,8 +470,6 @@ namespace AnikiHelper.Services.Spotify
                 streamCanvas.Visibility = Visibility.Collapsed;
                 layer.Children.Add(streamCanvas);
             }
-
-            layer.Children.Add(frameImage);
             beamImage.Visibility = Visibility.Collapsed;
             layer.Children.Add(beamImage);
             ufoImage.Visibility = Visibility.Collapsed;
@@ -677,6 +677,7 @@ namespace AnikiHelper.Services.Spotify
                 var sHead = Math.Max(0, te) * vloc;
                 var sTail = Math.Max(0, data.StreamEndMs - te) * vloc;
                 var capF = Math.Min(Cap(sHead / cap), Cap(sTail / cap));
+                capF = Math.Min(capF, Cap((data.StreamPoolY - y) / (cap * 0.6)));   // rounded where it plunges into the pool
                 hw[i] = hw0 * f * slow * capF;
                 xc[i] = data.StreamX + off;
             }
