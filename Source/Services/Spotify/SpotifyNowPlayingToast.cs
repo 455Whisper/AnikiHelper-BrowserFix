@@ -105,7 +105,7 @@ namespace AnikiHelper.Services.Spotify
         public string AbductionPath { get; set; }
 
         /// <summary>Chance per pop-up or song change (0.1 = 1 in 10).</summary>
-        public double AbductionChance { get; set; } = 0.1;
+        public double AbductionChance { get; set; } = 0.05;
 
         // Small: the cow is a little figure standing on the card.
         private const double AbductionScale = 0.176;
