@@ -458,5 +458,11 @@
     <EmbeddedResource Include="Resources\Effects\card_water.zip">
       <LogicalName>AnikiHelper.Effects.card_water.zip</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Resources\Effects\ufo_abduction.zip">
+      <LogicalName>AnikiHelper.Effects.ufo_abduction.zip</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\Effects\ufo_alien.zip">
+      <LogicalName>AnikiHelper.Effects.ufo_alien.zip</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

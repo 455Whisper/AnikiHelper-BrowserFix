@@ -726,15 +726,15 @@ namespace AnikiHelper.Services.Spotify
         public string AbductionPath { get; }
 
         /// <summary>
-        /// The flames and waterfall ship inside the plugin: copy them into the Spotify data folder
-        /// (next to the user's own ufo_abduction.zip / ufo_alien.zip) whenever the bundled copy is
-        /// newer or different, so a plugin update also updates the effects.
+        /// All the card effects (cow, alien, flames, waterfall) ship inside the plugin: copy them into
+        /// the Spotify data folder whenever the bundled copy is different, so installing or updating
+        /// the plugin is all it takes.
         /// </summary>
         private void InstallBundledEffects(string dataDirectory)
         {
             System.Threading.Tasks.Task.Run(() =>
             {
-                foreach (var name in new[] { "card_flames.zip", "card_water.zip" })
+                foreach (var name in new[] { "ufo_abduction.zip", "ufo_alien.zip", "card_flames.zip", "card_water.zip" })
                 {
                     try
                     {
