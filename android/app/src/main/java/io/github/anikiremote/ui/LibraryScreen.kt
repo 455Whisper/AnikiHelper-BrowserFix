@@ -38,7 +38,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +63,19 @@ private val fallbackFilters = listOf("Recent", "All", "Installed", "Favorites")
  * (each in the preset's own order), with search. Tap a game to launch it.
  */
 @Composable
-fun LibraryScreen(state: ConnState, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun LibraryScreen(
+    state: ConnState,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    selectedFilter: MutableState<String?>,
+    searchText: MutableState<String>,
+    gridState: LazyGridState
+) {
     val library by Remote.library.collectAsState()
     val presets by Remote.filters.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    // Kept by the caller, so coming back from a game (or removing one) returns to the same filter and spot.
+    var query by searchText
+    var selected by selectedFilter
 
     LaunchedEffect(state) {
         if (state == ConnState.Connected) Remote.requestLibrary()
@@ -139,6 +148,7 @@ fun LibraryScreen(state: ConnState, onBack: () -> Unit, onOpen: (String) -> Unit
                 Text("No games here.", color = TextDim)
             }
             else -> LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(108.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

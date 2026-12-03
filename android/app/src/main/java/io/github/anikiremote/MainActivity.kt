@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -125,6 +126,10 @@ private fun AppRoot(requestedTab: MutableIntState) {
     var page by rememberSaveable { mutableStateOf(Page.Controller) }
     var gameId by rememberSaveable { mutableStateOf("") }
     var pickKind by rememberSaveable { mutableStateOf("cover") }
+    // The library's filter, search and scroll live here so they survive visiting a game.
+    val libraryFilter = rememberSaveable { mutableStateOf<String?>(null) }
+    val librarySearch = rememberSaveable { mutableStateOf("") }
+    val libraryGrid = rememberLazyGridState()
     LaunchedEffect(requestedTab.intValue) {
         when (requestedTab.intValue) {
             -1 -> return@LaunchedEffect
@@ -152,10 +157,17 @@ private fun AppRoot(requestedTab: MutableIntState) {
                     onLibrary = { page = Page.Library },
                     onSettings = { page = Page.Settings }
                 )
-                Page.Library -> LibraryScreen(state, onBack = { page = Page.Controller }, onOpen = {
-                    gameId = it
-                    page = Page.Game
-                })
+                Page.Library -> LibraryScreen(
+                    state,
+                    onBack = { page = Page.Controller },
+                    onOpen = {
+                        gameId = it
+                        page = Page.Game
+                    },
+                    selectedFilter = libraryFilter,
+                    searchText = librarySearch,
+                    gridState = libraryGrid
+                )
                 Page.Game -> GameScreen(gameId, state, onBack = { back() }, onEdit = { page = Page.Edit }, onRemoved = { page = Page.Library })
                 Page.Edit -> EditScreen(gameId, state, onBack = { back() }, onPick = {
                     pickKind = it
