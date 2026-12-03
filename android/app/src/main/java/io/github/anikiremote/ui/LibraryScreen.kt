@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsEsports
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,31 +54,57 @@ import io.github.anikiremote.ConnState
 import io.github.anikiremote.GameItem
 import io.github.anikiremote.Remote
 
-private enum class Sort(val label: String) { Recent("Recent"), Name("A-Z"), Installed("Installed"), Favorites("Favorites") }
+/** Used only when the PC sends no quick-selection presets. */
+private val fallbackFilters = listOf("Recent", "All", "Installed", "Favorites")
 
+/**
+ * The PC's library, grouped by the same quick-selection filter presets as Playnite fullscreen
+ * (each in the preset's own order), with search. Tap a game to launch it.
+ */
 @Composable
-fun LibraryScreen(state: ConnState) {
+fun LibraryScreen(state: ConnState, onBack: () -> Unit) {
     val library by Remote.library.collectAsState()
+    val presets by Remote.filters.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf(Sort.Recent) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var launching by remember { mutableStateOf<GameItem?>(null) }
 
     LaunchedEffect(state) {
         if (state == ConnState.Connected) Remote.requestLibrary()
     }
 
-    val shown = remember(library, query, sort) {
+    // Chip ids: a preset's id, or one of the fallback names.
+    val chips: List<Pair<String, String>> = remember(presets) {
+        if (presets.isNotEmpty()) listOf("all" to "All") + presets.map { it.id to it.name }
+        else fallbackFilters.map { it to it }
+    }
+    val current = selected?.takeIf { id -> chips.any { it.first == id } } ?: chips.first().first
+
+    val shown = remember(library, presets, query, current) {
         val all = library ?: emptyList()
-        val filtered = all.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
-        when (sort) {
-            Sort.Recent -> filtered.sortedByDescending { it.lastPlayed }
-            Sort.Name -> filtered
-            Sort.Installed -> filtered.filter { it.installed }
-            Sort.Favorites -> filtered.filter { it.favorite }
+        val byId = all.associateBy { it.id }
+        val preset = presets.firstOrNull { it.id == current }
+        val base = when {
+            preset != null -> preset.ids.mapNotNull { byId[it] }
+            current == "Recent" -> all.filter { it.lastPlayed > 0 }.sortedByDescending { it.lastPlayed }
+            current == "Installed" -> all.filter { it.installed }
+            current == "Favorites" -> all.filter { it.favorite }
+            else -> all
         }
+        val q = query.trim()
+        // Search looks through the whole library, not just the selected group.
+        if (q.isEmpty()) base else all.filter { it.name.contains(q, ignoreCase = true) }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to the controller")
+            }
+            Text("Library", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            library?.let { Text("${it.size} games", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp)) }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -88,14 +116,18 @@ fun LibraryScreen(state: ConnState) {
                 }
             },
             placeholder = { Text("Search your library") },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+            modifier = Modifier.fillMaxWidth()
         )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Sort.values().forEach { s ->
-                FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label) })
+            chips.forEach { (id, name) ->
+                FilterChip(
+                    selected = query.isBlank() && current == id,
+                    onClick = { selected = id; query = "" },
+                    label = { Text(name) }
+                )
             }
         }
 

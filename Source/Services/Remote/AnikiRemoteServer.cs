@@ -27,7 +27,7 @@ namespace AnikiHelper.Services.Remote
         public Func<JObject> Status;                 // running game, last played, overlay open
         public Func<Task<JObject>> Music;            // Spotify's currently-playing answer (or null)
         public Func<string, Task> Spotify;           // "toggle", "next", "prev", ...
-        public Func<JArray> Library;                 // [{id, name, installed, last, fav}]
+        public Func<JObject> Library;                // {games: [{id, name, installed, last, fav}], filters: [{id, name, ids}]}
         public Func<Guid, string> CoverPath;         // full path of a game's cover image
         public Action<Guid> Launch;
         public Action Quit;
@@ -483,7 +483,12 @@ namespace AnikiHelper.Services.Remote
                     return;
 
                 case "library":
-                    OnUi(() => reply(new JObject { ["t"] = "library", ["games"] = hooks.Library?.Invoke() ?? new JArray() }));
+                    OnUi(() =>
+                    {
+                        var library = hooks.Library?.Invoke() ?? new JObject { ["games"] = new JArray() };
+                        library["t"] = "library";
+                        reply(library);
+                    });
                     return;
 
                 case "cover":

@@ -9,20 +9,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.MutableIntState
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Gamepad
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,17 +25,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.anikiremote.ui.AnikiTheme
 import io.github.anikiremote.ui.Bg
+import io.github.anikiremote.ui.ControllerScreen
 import io.github.anikiremote.ui.LibraryScreen
 import io.github.anikiremote.ui.PairScreen
-import io.github.anikiremote.ui.RemoteScreen
 import io.github.anikiremote.ui.SettingsScreen
-import io.github.anikiremote.ui.TouchpadScreen
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -92,14 +82,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Tab(val label: String, val icon: ImageVector)
-
-private val tabs = listOf(
-    Tab("Remote", Icons.Filled.Gamepad),
-    Tab("Touchpad", Icons.Filled.Mouse),
-    Tab("Library", Icons.Filled.GridView),
-    Tab("Settings", Icons.Filled.Settings)
-)
+/** The controller is home; the library and settings open from its top bar (EXTRA_TAB 2 / 3 open them directly). */
+private enum class Page { Controller, Library, Settings }
 
 @Composable
 private fun AppRoot(requestedTab: MutableIntState) {
@@ -135,40 +119,37 @@ private fun AppRoot(requestedTab: MutableIntState) {
         }
     }
 
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableStateOf(Page.Controller) }
     LaunchedEffect(requestedTab.intValue) {
-        val wanted = requestedTab.intValue
-        if (wanted in tabs.indices) {
-            tab = wanted
-            requestedTab.intValue = -1
+        when (requestedTab.intValue) {
+            -1 -> return@LaunchedEffect
+            2 -> page = Page.Library
+            3 -> page = Page.Settings
+            else -> page = Page.Controller
         }
+        requestedTab.intValue = -1
     }
-    Scaffold(
-        containerColor = Bg,
-        bottomBar = {
-            NavigationBar {
-                tabs.forEachIndexed { i, t ->
-                    NavigationBarItem(
-                        selected = tab == i,
-                        onClick = { tab = i },
-                        icon = { Icon(t.icon, contentDescription = t.label) },
-                        label = { Text(t.label) }
-                    )
-                }
-            }
-        }
-    ) { padding ->
+    BackHandler(enabled = page != Page.Controller) { page = Page.Controller }
+
+    Scaffold(containerColor = Bg) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            when (tab) {
-                0 -> RemoteScreen(state)
-                1 -> TouchpadScreen(state)
-                2 -> LibraryScreen(state)
-                else -> SettingsScreen(state, onForget = {
-                    LiveService.stop(context)
-                    Prefs.forget(context)
-                    Remote.restart(context)
-                    paired = false
-                })
+            when (page) {
+                Page.Controller -> ControllerScreen(
+                    state,
+                    onLibrary = { page = Page.Library },
+                    onSettings = { page = Page.Settings }
+                )
+                Page.Library -> LibraryScreen(state, onBack = { page = Page.Controller })
+                Page.Settings -> SettingsScreen(
+                    state,
+                    onBack = { page = Page.Controller },
+                    onForget = {
+                        LiveService.stop(context)
+                        Prefs.forget(context)
+                        Remote.restart(context)
+                        paired = false
+                    }
+                )
             }
         }
     }

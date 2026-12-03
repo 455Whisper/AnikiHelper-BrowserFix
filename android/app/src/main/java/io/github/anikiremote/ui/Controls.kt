@@ -135,7 +135,7 @@ fun LabelButton(
 
 /** What's on: the running game or the Spotify song, with its picture. */
 @Composable
-fun NowPlayingCard(status: Status?, modifier: Modifier = Modifier) {
+fun NowPlayingCard(status: Status?, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
     val music = status?.music
     val game = status?.game
     val showMusic = music != null && (music.playing || game == null)
@@ -209,6 +209,10 @@ fun NowPlayingCard(status: Status?, modifier: Modifier = Modifier) {
             if (subtitle.isNotEmpty()) {
                 Text(subtitle, color = TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
         }
     }
 }

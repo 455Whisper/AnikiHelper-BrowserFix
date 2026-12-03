@@ -28,6 +28,12 @@ data class GameItem(
     val playtime: Long
 )
 
+/** A fullscreen quick-selection filter preset from Playnite, with its games in order. */
+data class LibraryFilter(val id: String, val name: String, val ids: List<String>)
+
+/** What's in front on the PC: "hub", "game", "browser" or "desktop". */
+data class PcContext(val kind: String, val label: String)
+
 data class Music(
     val title: String,
     val artist: String,
@@ -52,6 +58,12 @@ object Remote {
 
     private val _library = MutableStateFlow<List<GameItem>?>(null)
     val library: StateFlow<List<GameItem>?> = _library
+
+    private val _filters = MutableStateFlow<List<LibraryFilter>>(emptyList())
+    val filters: StateFlow<List<LibraryFilter>> = _filters
+
+    private val _context = MutableStateFlow(PcContext("hub", ""))
+    val context: StateFlow<PcContext> = _context
 
     /** Bumped whenever a cover arrives, so the grid redraws. */
     private val _coverVersion = MutableStateFlow(0)
@@ -89,6 +101,9 @@ object Remote {
 
     fun start(context: Context) {
         app = context.applicationContext
+        if (_context.value.label.isEmpty()) {
+            _context.value = PcContext(Prefs.widgetContext(app), Prefs.widgetLabel(app))
+        }
         if (running) return
         running = true
         val g = ++generation
@@ -180,6 +195,18 @@ object Remote {
                         parseGame(arr.optJSONObject(i))?.let { list.add(it) }
                     }
                 }
+                val filterList = ArrayList<LibraryFilter>()
+                val fa = o.optJSONArray("filters")
+                if (fa != null) {
+                    for (i in 0 until fa.length()) {
+                        val f = fa.optJSONObject(i) ?: continue
+                        val ids = f.optJSONArray("ids")
+                        val idList = ArrayList<String>()
+                        if (ids != null) for (j in 0 until ids.length()) idList.add(ids.optString(j))
+                        filterList.add(LibraryFilter(f.optString("id"), f.optString("name"), idList))
+                    }
+                }
+                _filters.value = filterList
                 _library.value = list
             }
             "cover" -> {
@@ -198,6 +225,7 @@ object Remote {
             "context" -> {
                 val c = o.optString("c", "hub")
                 val label = o.optString("label", "")
+                _context.value = PcContext(c, label)
                 val changed = c != Prefs.widgetContext(app) || label != Prefs.widgetLabel(app)
                 Prefs.saveContext(app, c, label)
                 if (changed) {

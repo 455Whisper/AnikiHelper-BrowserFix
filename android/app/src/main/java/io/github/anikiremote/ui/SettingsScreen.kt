@@ -16,12 +16,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,7 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsScreen(state: ConnState, onForget: () -> Unit) {
+fun SettingsScreen(state: ConnState, onBack: () -> Unit, onForget: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateText by remember { mutableStateOf<String?>(null) }
@@ -57,8 +63,15 @@ fun SettingsScreen(state: ConnState, onForget: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to the controller")
+            }
+            Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
         Section("PC") {
             Text(Prefs.pcName(context), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             Text(
@@ -88,6 +101,18 @@ fun SettingsScreen(state: ConnState, onForget: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
             TextButton(onClick = { confirmForget = true }) { Text("Forget this PC", color = AccentPink) }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Section("Touchpad") {
+            var speed by remember { mutableFloatStateOf(Prefs.touchpadSpeed(context)) }
+            Text("Pointer speed", color = TextDim, fontSize = 13.sp)
+            Slider(
+                value = speed,
+                onValueChange = { speed = it },
+                onValueChangeFinished = { Prefs.setTouchpadSpeed(context, speed) },
+                valueRange = 0.4f..2.5f
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -138,7 +163,8 @@ fun SettingsScreen(state: ConnState, onForget: () -> Unit) {
         Section("Tips") {
             Text(
                 "Back: tap for B, hold for Select (closes the web browser).\n" +
-                    "Home button: opens or closes the in-game overlay.\n" +
+                    "Home button (in games): opens or closes the overlay.\n" +
+                    "The controls follow the PC: D-pad in the library, touchpad in the web browser. The mouse / gamepad button at the top swaps them by hand.\n" +
                     "Long-press your home screen and add the Aniki Remote widget. With the live widget on it changes with what's on the PC.",
                 color = TextDim,
                 fontSize = 14.sp

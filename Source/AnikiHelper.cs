@@ -10723,21 +10723,135 @@ namespace AnikiHelper
             return new Newtonsoft.Json.Linq.JObject { ["c"] = c, ["label"] = label };
         }
 
-        private Newtonsoft.Json.Linq.JArray RemoteLibrary()
+        /// <summary>
+        /// Every visible game, plus the filter presets that fullscreen shows as quick selections,
+        /// each with its games in the preset's own order (so the phone shows the same groups).
+        /// </summary>
+        private Newtonsoft.Json.Linq.JObject RemoteLibrary()
         {
             var list = new Newtonsoft.Json.Linq.JArray();
+            var filters = new Newtonsoft.Json.Linq.JArray();
+            var result = new Newtonsoft.Json.Linq.JObject { ["games"] = list, ["filters"] = filters };
             var games = PlayniteApi?.Database?.Games;
             if (games == null)
             {
-                return list;
+                return result;
             }
 
-            foreach (var game in games.Where(g => g != null && !g.Hidden).OrderBy(g => string.IsNullOrEmpty(g.SortingName) ? (g.Name ?? string.Empty) : g.SortingName, StringComparer.CurrentCultureIgnoreCase))
+            var visible = games
+                .Where(g => g != null && !g.Hidden)
+                .OrderBy(g => string.IsNullOrEmpty(g.SortingName) ? (g.Name ?? string.Empty) : g.SortingName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            foreach (var game in visible)
             {
                 list.Add(RemoteGameJson(game));
             }
 
-            return list;
+            try
+            {
+                var presets = PlayniteApi.Database.FilterPresets?.ToList() ?? new List<FilterPreset>();
+                foreach (var preset in presets)
+                {
+                    if (preset == null || !IsFullscreenQuickSelection(preset))
+                    {
+                        continue;
+                    }
+
+                    var matched = FilteredGames(preset);
+                    if (matched == null)
+                    {
+                        continue;
+                    }
+
+                    filters.Add(new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["id"] = preset.Id.ToString(),
+                        ["name"] = preset.Name ?? string.Empty,
+                        ["ids"] = new Newtonsoft.Json.Linq.JArray(SortLikePreset(preset, matched.Where(g => g != null && !g.Hidden)).Select(g => g.Id.ToString()))
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Remote] Couldn't read the filter presets.");
+            }
+
+            return result;
+        }
+
+        /// <summary>FilterPreset.ShowInFullscreeQuickSelection (spelled that way in the SDK), read by reflection.</summary>
+        private static bool IsFullscreenQuickSelection(FilterPreset preset)
+        {
+            var property = preset.GetType().GetProperties()
+                .FirstOrDefault(p => p.PropertyType == typeof(bool) &&
+                                     p.Name.IndexOf("Fullscree", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                     p.Name.IndexOf("Quick", StringComparison.OrdinalIgnoreCase) >= 0);
+            return property == null || (bool)property.GetValue(preset);
+        }
+
+        private static System.Reflection.MethodInfo getFilteredGamesMethod;
+        private static bool getFilteredGamesMissingLogged;
+
+        /// <summary>Playnite's own filter logic (IGameDatabaseAPI.GetFilteredGames), via reflection so older SDKs still build.</summary>
+        private List<Game> FilteredGames(FilterPreset preset)
+        {
+            var settings = preset.GetType().GetProperty("Settings")?.GetValue(preset);
+            var database = PlayniteApi?.Database;
+            if (settings == null || database == null)
+            {
+                return null;
+            }
+
+            if (getFilteredGamesMethod == null)
+            {
+                getFilteredGamesMethod = database.GetType().GetMethods()
+                    .Where(m => m.Name == "GetFilteredGames")
+                    .Where(m => m.GetParameters().Length >= 1 && m.GetParameters()[0].ParameterType.IsInstanceOfType(settings))
+                    .OrderBy(m => m.GetParameters().Length)
+                    .FirstOrDefault();
+            }
+
+            var method = getFilteredGamesMethod;
+            if (method == null)
+            {
+                if (!getFilteredGamesMissingLogged)
+                {
+                    getFilteredGamesMissingLogged = true;
+                    logger?.Warn("[AnikiHelper][Remote] This Playnite has no GetFilteredGames; the phone library shows no filter groups.");
+                }
+
+                return null;
+            }
+
+            var args = method.GetParameters().Select((p, i) => i == 0 ? settings : (p.ParameterType == typeof(bool) ? (object)false : null)).ToArray();
+            var found = method.Invoke(database, args) as System.Collections.IEnumerable;
+            return found?.OfType<Game>().ToList();
+        }
+
+        /// <summary>Applies the preset's sort (the common orders) so the phone matches the TV.</summary>
+        private static IEnumerable<Game> SortLikePreset(FilterPreset preset, IEnumerable<Game> games)
+        {
+            var orderName = preset.GetType().GetProperty("SortingOrder")?.GetValue(preset)?.ToString() ?? "Name";
+            var descending = (preset.GetType().GetProperty("SortingOrderDirection")?.GetValue(preset)?.ToString() ?? string.Empty)
+                .IndexOf("Desc", StringComparison.OrdinalIgnoreCase) >= 0;
+            Func<Game, IComparable> key;
+            switch (orderName)
+            {
+                case "LastActivity": key = g => g.LastActivity ?? DateTime.MinValue; break;
+                case "Added": key = g => g.Added ?? DateTime.MinValue; break;
+                case "Modified": key = g => g.Modified ?? DateTime.MinValue; break;
+                case "Playtime": key = g => g.Playtime; break;
+                case "PlayCount": key = g => g.PlayCount; break;
+                case "ReleaseDate": key = g => g.ReleaseDate?.Date ?? DateTime.MinValue; break;
+                case "CriticScore": key = g => g.CriticScore ?? -1; break;
+                case "UserScore": key = g => g.UserScore ?? -1; break;
+                case "CommunityScore": key = g => g.CommunityScore ?? -1; break;
+                default:
+                    key = g => (string.IsNullOrEmpty(g.SortingName) ? (g.Name ?? string.Empty) : g.SortingName).ToLowerInvariant();
+                    break;
+            }
+
+            return descending ? games.OrderByDescending(key) : games.OrderBy(key);
         }
 
         private string RemoteCoverPath(Guid id)

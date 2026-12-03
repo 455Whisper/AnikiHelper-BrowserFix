@@ -39,66 +39,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * One finger moves the mouse, tap = left click, two-finger tap = right click,
- * two fingers up/down = scroll. Below: click buttons (hold to drag) and the keyboard.
- */
-@Composable
-fun TouchpadScreen(state: ConnState) {
-    val context = LocalContext.current
-    var speed by remember { mutableFloatStateOf(Prefs.touchpadSpeed(context)) }
-    var keyboardOpen by remember { mutableStateOf(false) }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-    ) {
-        TouchpadSurface(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            if (state == ConnState.Connected) "Touchpad\n\nTap to click · two fingers to right-click or scroll"
-            else "Connecting...",
-            speed
-        )
-
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ClickButton("Left", right = false, modifier = Modifier.weight(1f))
-            ClickButton("Right", right = true, modifier = Modifier.weight(1f))
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Speed", color = TextDim, modifier = Modifier.padding(end = 12.dp))
-            Slider(
-                value = speed,
-                onValueChange = { speed = it },
-                onValueChangeFinished = { Prefs.setTouchpadSpeed(context, speed) },
-                valueRange = 0.4f..2.5f,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.padding(start = 8.dp))
-            PressBox(
-                Modifier.height(44.dp).padding(start = 4.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = if (keyboardOpen) Accent.copy(alpha = 0.4f) else Surface2,
-                onPress = { keyboardOpen = !keyboardOpen }
-            ) {
-                Text("  Keyboard  ")
-            }
-        }
-
-        if (keyboardOpen) {
-            Spacer(Modifier.height(8.dp))
-            LiveKeyboard()
-        }
-    }
-}
-
-
-/** The drag-to-move pad: used by the Touchpad tab and the pop-up pad from the widget. */
+/** The drag-to-move pad: one finger moves, tap clicks, two fingers right-click or scroll. */
 @Composable
 fun TouchpadSurface(modifier: Modifier, hint: String, speed: Float? = null) {
     val context = LocalContext.current
