@@ -1,6 +1,7 @@
 using Newtonsoft.Json.Linq;
 using Playnite.SDK;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -120,19 +121,38 @@ namespace AnikiHelper.Services.Updates
         {
             if (busy)
             {
+                if (interactive)
+                {
+                    api.Dialogs.ShowMessage("Aniki Helper is already checking for updates. Try again in a moment.", "Aniki Helper");
+                }
+
                 return;
             }
 
             busy = true;
             try
             {
-                var latest = await Task.Run(() => FetchLatest());
+                Release latest = null;
+                string reason = null;
+                if (interactive)
+                {
+                    // Show something right away: the check can take a few seconds.
+                    api.Dialogs.ActivateGlobalProgress(args =>
+                    {
+                        latest = FetchLatest(out reason);
+                    }, new GlobalProgressOptions("Checking for Aniki Helper updates...", false) { IsIndeterminate = true });
+                }
+                else
+                {
+                    latest = await Task.Run(() => FetchLatest(out reason));
+                }
+
                 var installed = InstalledBuild;
                 if (latest == null)
                 {
                     if (interactive)
                     {
-                        api.Dialogs.ShowMessage("Couldn't reach GitHub to check for Aniki Helper updates.", "Aniki Helper");
+                        api.Dialogs.ShowMessage("Couldn't check for Aniki Helper updates.\n\n" + (reason ?? "Unknown error."), "Aniki Helper");
                     }
 
                     return;
@@ -370,18 +390,70 @@ namespace AnikiHelper.Services.Updates
             return script;
         }
 
-        private Release FetchLatest()
+        /// <summary>
+        /// Finds the newest release. Asks the GitHub API first; if that fails (rate limit, blocked,
+        /// slow), falls back to the latest.txt file attached to every release, which comes from
+        /// github.com itself and isn't rate limited. reason says what went wrong when both fail.
+        /// </summary>
+        private Release FetchLatest(out string reason)
         {
+            string apiError;
+            var rel = FetchFromApi(out apiError);
+            if (rel != null)
+            {
+                reason = null;
+                return rel;
+            }
+
+            logger?.Warn("[AnikiHelper][Update] GitHub API check failed: " + apiError + " Trying latest.txt.");
+            string fileError;
+            rel = FetchFromLatestFile(out fileError);
+            if (rel != null)
+            {
+                reason = null;
+                return rel;
+            }
+
+            logger?.Warn("[AnikiHelper][Update] latest.txt check failed too: " + fileError);
+            reason = apiError + "\n" + fileError;
+            return null;
+        }
+
+        private Release FetchFromApi(out string error)
+        {
+            error = null;
             try
             {
-                using (var http = NewClient(true))
+                using (var http = NewClient(true, TimeSpan.FromSeconds(20)))
+                using (var response = http.GetAsync($"https://api.github.com/repos/{Owner}/{Repo}/releases/latest").GetAwaiter().GetResult())
                 {
-                    var json = http.GetStringAsync($"https://api.github.com/repos/{Owner}/{Repo}/releases/latest").GetAwaiter().GetResult();
+                    var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        error = $"GitHub API answered {(int)response.StatusCode} {response.ReasonPhrase}";
+                        string reset;
+                        if ((int)response.StatusCode == 403 || (int)response.StatusCode == 429)
+                        {
+                            IEnumerable<string> values;
+                            long epoch;
+                            if (response.Headers.TryGetValues("X-RateLimit-Reset", out values)
+                                && long.TryParse(values.FirstOrDefault(), out epoch))
+                            {
+                                reset = DateTimeOffset.FromUnixTimeSeconds(epoch).ToLocalTime().ToString("t");
+                                error += " (rate limited until " + reset + ")";
+                            }
+                        }
+
+                        error += ".";
+                        return null;
+                    }
+
                     var o = JObject.Parse(json);
                     var tag = (string)o["tag_name"] ?? string.Empty;
                     int build;
                     if (!tag.StartsWith("build-", StringComparison.OrdinalIgnoreCase) || !int.TryParse(tag.Substring(6), out build))
                     {
+                        error = "GitHub API: the latest release '" + tag + "' isn't a build.";
                         return null;
                     }
 
@@ -389,41 +461,135 @@ namespace AnikiHelper.Services.Updates
                     var pext = assets?.FirstOrDefault(a => ((string)a["name"] ?? string.Empty).EndsWith(".pext", StringComparison.OrdinalIgnoreCase));
                     if (pext == null)
                     {
+                        error = "GitHub API: release " + tag + " has no .pext.";
                         return null;
                     }
 
                     var body = (string)o["body"] ?? string.Empty;
-                    string sha = null;
-                    foreach (var line in body.Split('\n'))
-                    {
-                        var t = line.Trim();
-                        if (t.StartsWith("SHA256:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            sha = t.Substring(7).Trim().Trim('`');
-                        }
-                    }
-
                     return new Release
                     {
                         Build = build,
                         Tag = tag,
                         PextUrl = (string)pext["browser_download_url"],
-                        Sha256 = sha,
+                        Sha256 = FindSha(body),
                         Notes = string.Join("\n", body.Split('\n').Where(l => !l.Trim().StartsWith("SHA256:", StringComparison.OrdinalIgnoreCase))).Trim()
                     };
                 }
             }
             catch (Exception ex)
             {
-                logger?.Debug("[AnikiHelper][Update] Fetch failed: " + ex.Message);
+                error = "GitHub API: " + Describe(ex);
                 return null;
             }
         }
 
-        private static HttpClient NewClient(bool apiJson = false)
+        /// <summary>latest.txt (build=, sha256=, pext=, then the notes) is attached to each release by CI.</summary>
+        private Release FetchFromLatestFile(out string error)
+        {
+            error = null;
+            try
+            {
+                using (var http = NewClient(false, TimeSpan.FromSeconds(25)))
+                using (var response = http.GetAsync($"https://github.com/{Owner}/{Repo}/releases/latest/download/latest.txt").GetAwaiter().GetResult())
+                {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        error = $"github.com answered {(int)response.StatusCode} {response.ReasonPhrase} for latest.txt.";
+                        return null;
+                    }
+
+                    var text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    int build = 0;
+                    string sha = null, name = null;
+                    var notes = new StringBuilder();
+                    var inNotes = false;
+                    foreach (var raw in text.Replace("\r", string.Empty).Split('\n'))
+                    {
+                        if (inNotes)
+                        {
+                            notes.AppendLine(raw);
+                            continue;
+                        }
+
+                        var line = raw.Trim();
+                        if (line.Length == 0)
+                        {
+                            inNotes = true;
+                        }
+                        else if (line.StartsWith("build=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int.TryParse(line.Substring(6).Trim(), out build);
+                        }
+                        else if (line.StartsWith("sha256=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sha = line.Substring(7).Trim();
+                        }
+                        else if (line.StartsWith("pext=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            name = line.Substring(5).Trim();
+                        }
+                    }
+
+                    if (build <= 0 || string.IsNullOrEmpty(name))
+                    {
+                        error = "latest.txt didn't name a build.";
+                        return null;
+                    }
+
+                    var tag = "build-" + build;
+                    return new Release
+                    {
+                        Build = build,
+                        Tag = tag,
+                        PextUrl = $"https://github.com/{Owner}/{Repo}/releases/download/{tag}/{Uri.EscapeDataString(name)}",
+                        Sha256 = sha,
+                        Notes = notes.ToString().Trim()
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "github.com: " + Describe(ex);
+                return null;
+            }
+        }
+
+        private static string FindSha(string body)
+        {
+            string sha = null;
+            foreach (var line in body.Split('\n'))
+            {
+                var t = line.Trim();
+                if (t.StartsWith("SHA256:", StringComparison.OrdinalIgnoreCase))
+                {
+                    sha = t.Substring(7).Trim().Trim('`');
+                }
+            }
+
+            return sha;
+        }
+
+        /// <summary>The innermost useful message (HttpClient wraps the real cause, e.g. a TLS or DNS error).</summary>
+        private static string Describe(Exception ex)
+        {
+            if (ex is TaskCanceledException || ex is OperationCanceledException)
+            {
+                return "no answer (timed out).";
+            }
+
+            var e = ex;
+            while (e.InnerException != null)
+            {
+                e = e.InnerException;
+            }
+
+            return e == ex ? ex.Message : ex.Message + " " + e.Message;
+        }
+
+        private static HttpClient NewClient(bool apiJson = false, TimeSpan? timeout = null)
         {
             System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
-            var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            var http = new HttpClient { Timeout = timeout ?? TimeSpan.FromMinutes(5) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("AnikiHelper-Updater");
             http.DefaultRequestHeaders.Accept.ParseAdd(apiJson ? "application/vnd.github+json" : "application/octet-stream");
             return http;

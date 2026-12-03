@@ -53,7 +53,10 @@ jobs:
           $sha = (Get-FileHash "AnikiHelper_build-$n.pext" -Algorithm SHA256).Hash
           $msg = git log -1 --pretty=%s
           Set-Content -Path notes.md -Value "$msg`n`nSHA256: $sha"
-          gh release create "build-$n" "AnikiHelper_build-$n.pext" --title "Build $n" --notes-file notes.md --target $env:GITHUB_SHA --latest
+          # Fallback for the updater when the GitHub API is rate limited or blocked:
+          # github.com/<repo>/releases/latest/download/latest.txt
+          Set-Content -Path latest.txt -Value "build=$n`nsha256=$sha`npext=AnikiHelper_build-$n.pext`n`n$msg"
+          gh release create "build-$n" "AnikiHelper_build-$n.pext" latest.txt --title "Build $n" --notes-file notes.md --target $env:GITHUB_SHA --latest
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # keep the 5 newest builds
           $tags = gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json | Where-Object { $_.tagName -like 'build-*' } | Sort-Object createdAt -Descending
