@@ -294,6 +294,7 @@ namespace AnikiHelper.Services.Spotify
             nowPlayingToast = new SpotifyNowPlayingToast(System.IO.Path.Combine(dataDirectory, "logo.png"));
             LogoPath = System.IO.Path.Combine(dataDirectory, "logo.png");
             AbductionPath = System.IO.Path.Combine(dataDirectory, "ufo_abduction.zip");
+            InstallBundledEffects(dataDirectory);
             RunOnUi(StartNowPlayingWatcher);
 
             // Song changes come from Windows' media controls instantly, so the Web API is only
@@ -723,6 +724,66 @@ namespace AnikiHelper.Services.Spotify
 
         /// <summary>Optional UFO animation for the visualizer's card (kept out of the repo).</summary>
         public string AbductionPath { get; }
+
+        /// <summary>
+        /// The flames and waterfall ship inside the plugin: copy them into the Spotify data folder
+        /// (next to the user's own ufo_abduction.zip / ufo_alien.zip) whenever the bundled copy is
+        /// newer or different, so a plugin update also updates the effects.
+        /// </summary>
+        private void InstallBundledEffects(string dataDirectory)
+        {
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                foreach (var name in new[] { "card_flames.zip", "card_water.zip" })
+                {
+                    try
+                    {
+                        byte[] bundled;
+                        using (var res = typeof(AnikiSpotifyPanelService).Assembly.GetManifestResourceStream("AnikiHelper.Effects." + name))
+                        {
+                            if (res == null)
+                            {
+                                continue;
+                            }
+
+                            using (var ms = new System.IO.MemoryStream())
+                            {
+                                res.CopyTo(ms);
+                                bundled = ms.ToArray();
+                            }
+                        }
+
+                        var target = System.IO.Path.Combine(dataDirectory, name);
+                        if (System.IO.File.Exists(target))
+                        {
+                            var current = System.IO.File.ReadAllBytes(target);
+                            if (current.Length == bundled.Length && current.SequenceEqual(bundled))
+                            {
+                                continue;
+                            }
+                        }
+
+                        System.IO.Directory.CreateDirectory(dataDirectory);
+                        var temp = target + ".new";
+                        System.IO.File.WriteAllBytes(temp, bundled);
+                        if (System.IO.File.Exists(target))
+                        {
+                            System.IO.File.Replace(temp, target, null);
+                        }
+                        else
+                        {
+                            System.IO.File.Move(temp, target);
+                        }
+
+                        logger?.Info($"[AnikiHelper] Installed bundled effect {name}");
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.Warn(ex, $"[AnikiHelper] Couldn't install bundled effect {name}");
+                    }
+                }
+            });
+        }
 
         public event Action<bool> OpenStateChanged;
 

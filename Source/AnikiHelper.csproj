@@ -452,5 +452,11 @@
     <EmbeddedResource Include="Resources\Predictions\lexicon.tsv.gz">
       <LogicalName>AnikiHelper.Predictions.lexicon.tsv.gz</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Resources\Effects\card_flames.zip">
+      <LogicalName>AnikiHelper.Effects.card_flames.zip</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\Effects\card_water.zip">
+      <LogicalName>AnikiHelper.Effects.card_water.zip</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>
