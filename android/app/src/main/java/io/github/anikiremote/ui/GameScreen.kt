@@ -69,8 +69,8 @@ fun GameScreen(id: String, state: ConnState, onBack: () -> Unit, onEdit: () -> U
     LaunchedEffect(id, state) {
         if (state == ConnState.Connected) Remote.details(id)?.let { details = it }
     }
-    val bgStamp = details?.bgStamp ?: item?.bgStamp ?: ""
-    val coverStamp = details?.coverStamp ?: item?.coverStamp ?: ""
+    val bgStamp = details?.bgStamp ?: item?.bgStamp
+    val coverStamp = details?.coverStamp ?: item?.coverStamp
     LaunchedEffect(id, bgStamp, state) { background = Remote.background(id, bgStamp) }
     LaunchedEffect(id, coverStamp, state) { bigCover = Remote.bigCover(id, coverStamp) }
     val smallCover = remember(id, coverStamp, coverVersion) { Remote.cover(id, coverStamp) }

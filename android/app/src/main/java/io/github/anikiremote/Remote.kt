@@ -31,8 +31,9 @@ data class GameItem(
     val favorite: Boolean,
     val lastPlayed: Long,
     val playtime: Long,
-    val coverStamp: String = "",
-    val bgStamp: String = ""
+    // Playnite's image file names; "" = the game has none, null = not sent (older plugin).
+    val coverStamp: String? = null,
+    val bgStamp: String? = null
 )
 
 /** A fullscreen quick-selection filter preset from Playnite, with its games in order. */
@@ -209,7 +210,7 @@ object Remote {
             "cover" -> {
                 val id = o.optString("id")
                 val bitmap = Images.decodeBase64(o.optString("img"))
-                val stamp = coverRequested[id] ?: ""
+                val stamp = coverRequested[id] ?: UNKNOWN
                 if (id.isNotEmpty() && bitmap != null) {
                     covers[id] = stamp to bitmap
                     Store.saveImage(app, "covers", id, stamp, bitmap)
@@ -311,40 +312,51 @@ object Remote {
      */
     fun cover(id: String, stamp: String? = null): Bitmap? {
         val want = stamp ?: stampOf(id)
+        if (want != null && want.isEmpty()) return null // the game has no cover in Playnite
         val inMemory = covers[id]
         if (inMemory != null && (want == null || inMemory.first == want)) return inMemory.second
-        if (want != null && want.isNotEmpty()) {
+        if (want != null) {
             Store.decode(Store.imageFile(app, "covers", id, want).takeIf { it.exists() })?.let {
                 covers[id] = want to it
                 return it
             }
         }
-        val fallback = inMemory?.second ?: Store.decode(Store.anyImage(app, "covers", id))?.also { covers[id] = "" to it }
-        if (want != null && want.isNotEmpty() && isConnected && coverRequested[id] != want) {
-            coverRequested[id] = want
+        val fallback = inMemory?.second ?: Store.decode(Store.anyImage(app, "covers", id))
+        if (fallback != null && want == null) {
+            // The PC didn't say which picture is current (older plugin): the saved one will do.
+            covers[id] = UNKNOWN to fallback
+            return fallback
+        }
+        val key = want ?: UNKNOWN
+        if (isConnected && coverRequested[id] != key) {
+            coverRequested[id] = key
             send(JSONObject().put("t", "cover").put("id", id).put("w", 300))
         }
         return fallback
     }
 
+    private const val UNKNOWN = "unknown"
+
     /** A game's background picture, saved on the phone like covers. */
-    suspend fun background(id: String, stamp: String): Bitmap? = withContext(Dispatchers.IO) {
-        if (stamp.isNotEmpty()) {
+    /** stamp: "" = no background in Playnite, null = not known yet. */
+    suspend fun background(id: String, stamp: String?): Bitmap? = withContext(Dispatchers.IO) {
+        if (stamp == "") return@withContext null
+        if (stamp != null) {
             Store.decode(Store.imageFile(app, "backgrounds", id, stamp).takeIf { it.exists() })?.let { return@withContext it }
         }
         val saved = Store.decode(Store.anyImage(app, "backgrounds", id))
-        if (stamp.isEmpty() || !isConnected) return@withContext saved
+        if (!isConnected) return@withContext saved
         val reply = request(JSONObject().put("t", "image").put("id", id).put("kind", "background").put("w", 1280), 30_000)
         val bitmap = Images.decodeBase64(reply?.optString("img"))
         if (bitmap != null) {
-            Store.saveImage(app, "backgrounds", id, reply?.optString("stamp")?.ifEmpty { stamp } ?: stamp, bitmap)
+            Store.saveImage(app, "backgrounds", id, reply?.optString("stamp")?.ifEmpty { null } ?: stamp ?: UNKNOWN, bitmap)
             bitmap
         } else saved
     }
 
     /** Full-size cover for the game page / editor. */
-    suspend fun bigCover(id: String, stamp: String): Bitmap? = withContext(Dispatchers.IO) {
-        if (!isConnected || stamp.isEmpty()) return@withContext cover(id, stamp)
+    suspend fun bigCover(id: String, stamp: String?): Bitmap? = withContext(Dispatchers.IO) {
+        if (!isConnected || stamp == "") return@withContext cover(id, stamp)
         val reply = request(JSONObject().put("t", "image").put("id", id).put("kind", "cover").put("w", 600), 30_000)
         Images.decodeBase64(reply?.optString("img")) ?: cover(id, stamp)
     }
@@ -390,8 +402,8 @@ object Remote {
             favorite = o.optBoolean("fav"),
             lastPlayed = o.optLong("last"),
             playtime = o.optLong("playtime"),
-            coverStamp = o.optString("cs", ""),
-            bgStamp = o.optString("bs", "")
+            coverStamp = if (o.has("cs")) o.optString("cs") else null,
+            bgStamp = if (o.has("bs")) o.optString("bs") else null
         )
     }
 

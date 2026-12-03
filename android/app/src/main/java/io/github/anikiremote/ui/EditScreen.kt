@@ -80,8 +80,8 @@ fun EditScreen(id: String, state: ConnState, onBack: () -> Unit, onPick: (kind: 
         }
     }
     val d = details
-    LaunchedEffect(id, d?.coverStamp, state) { cover = Remote.bigCover(id, d?.coverStamp ?: "") }
-    LaunchedEffect(id, d?.bgStamp, state) { background = Remote.background(id, d?.bgStamp ?: "") }
+    LaunchedEffect(id, d?.coverStamp, state) { cover = Remote.bigCover(id, d?.coverStamp) }
+    LaunchedEffect(id, d?.bgStamp, state) { background = Remote.background(id, d?.bgStamp) }
 
     val changed = d != null && (name.trim() != d.name || description.trim() != d.description.trim())
 

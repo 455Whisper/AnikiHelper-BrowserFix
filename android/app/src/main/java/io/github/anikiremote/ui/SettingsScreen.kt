@@ -122,7 +122,7 @@ fun SettingsScreen(state: ConnState, onBack: () -> Unit, onForget: () -> Unit) {
             var used by remember { mutableStateOf(Store.size(context)) }
             var key by remember { mutableStateOf(Prefs.sgdbKey(context)) }
             Text(
-                "Your library, covers, backgrounds and game details are saved here so they work offline. They update whenever the PC is connected. Using ${"%.1f".format(used / 1_048_576.0)} MB.",
+                "Your game list and covers are saved here so the library works offline. A game's details and background are only fetched when you open that game, then kept for offline. Everything refreshes while the PC is connected. Using ${"%.1f".format(used / 1_048_576.0)} MB.",
                 color = TextDim,
                 fontSize = 13.sp
             )
