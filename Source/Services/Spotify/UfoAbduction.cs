@@ -71,6 +71,7 @@ namespace AnikiHelper.Services.Spotify
             public List<double[]> StreamBreaks = new List<double[]>();
             public Color[] StreamColors;   // rim, body, light, shine
             public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
+            public double StartWhiteMs, WhiteFadeMs;   // flames: white at first, then fade into the card's colour
         }
 
         private sealed class BeamLayer
@@ -112,6 +113,12 @@ namespace AnikiHelper.Services.Spotify
 
         private TintState fadeFrom;
         private double fadeStartMs;
+        private double fadeMs = ColourFadeMs;
+
+        // Flames that start white: the card's colour is kept here until StartWhiteMs, then faded in.
+        private bool holdWhite;
+        private Color? heldColour;
+        private bool heldSet;
         private readonly Image fadeFrameImage = new Image { IsHitTestVisible = false };
         private readonly Image fadeBeamImage = new Image { IsHitTestVisible = false };
 
@@ -327,6 +334,8 @@ namespace AnikiHelper.Services.Spotify
                             data.StreamColors = cols.Select(k => Color.FromRgb((byte)(int)k[0], (byte)(int)k[1], (byte)(int)k[2])).ToArray();
                         }
                     }
+                    data.StartWhiteMs = (double?)manifest["startWhiteMs"] ?? 0;
+                    data.WhiteFadeMs = (double?)manifest["whiteFadeMs"] ?? 0;
                     var entrance = manifest["entrance"] as JObject;
                     if (entrance != null)
                     {
@@ -515,6 +524,14 @@ namespace AnikiHelper.Services.Spotify
             layer.Visibility = Visibility.Visible;
             shownFrame = -2;
             beamColorSet = false; // the first SetBeamColor of a run applies straight away, no fade
+            holdWhite = data.CardEffect && !data.WaterTint && data.StartWhiteMs > 0;
+            heldSet = false;
+            heldColour = null;
+            if (holdWhite)
+            {
+                beamColor = null;  // white
+                beamColorSet = true;
+            }
             tinted.Clear();
             greenUfo.Clear();
             flameTinted.Clear();
@@ -564,9 +581,18 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
+            if (holdWhite && t >= data.StartWhiteMs)
+            {
+                holdWhite = false;
+                if (heldSet)
+                {
+                    ApplyColour(heldColour, data.WhiteFadeMs > 0 ? data.WhiteFadeMs : ColourFadeMs);
+                }
+            }
+
             if (fadeFrom != null)
             {
-                var k = (t - fadeStartMs) / ColourFadeMs;
+                var k = (t - fadeStartMs) / fadeMs;
                 if (k >= 1)
                 {
                     EndColourFade();
@@ -667,7 +693,7 @@ namespace AnikiHelper.Services.Spotify
             var k = 1.0;
             if (fadeFrom != null && clock != null)
             {
-                k = Math.Max(0, Math.Min(1, (clock.Elapsed.TotalMilliseconds - fadeStartMs) / ColourFadeMs));
+                k = Math.Max(0, Math.Min(1, (clock.Elapsed.TotalMilliseconds - fadeStartMs) / fadeMs));
                 k = k * k * (3 - 2 * k);
             }
 
@@ -908,6 +934,19 @@ namespace AnikiHelper.Services.Spotify
         /// </summary>
         public void SetBeamColor(Color? accent)
         {
+            if (holdWhite && clock != null)
+            {
+                // still burning white: use this colour when the flames take on colour
+                heldColour = accent;
+                heldSet = true;
+                return;
+            }
+
+            ApplyColour(accent, ColourFadeMs);
+        }
+
+        private void ApplyColour(Color? accent, double fadeDuration)
+        {
             if (beamColorSet && Nullable.Equals(beamColor, accent))
             {
                 return;
@@ -931,6 +970,7 @@ namespace AnikiHelper.Services.Spotify
                 }
 
                 fadeStartMs = clock.Elapsed.TotalMilliseconds;
+                fadeMs = Math.Max(1, fadeDuration);
                 tinted = new Dictionary<int, BitmapSource>();
                 greenUfo = new Dictionary<BitmapSource, BitmapSource>();
                 flameTinted = new Dictionary<BitmapSource, BitmapSource>();
