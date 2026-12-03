@@ -23,7 +23,7 @@ class SearchException(message: String) : Exception(message)
 /** Image searches the phone does itself: SteamGridDB and Google Images. Blocking; call off the main thread. */
 object ImageSearch {
     private const val SGDB = "https://www.steamgriddb.com/api/v2"
-    private const val DESKTOP_UA =
+    const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     // SteamGridDB styles: covers ("grids") and backgrounds ("heroes").
@@ -82,10 +82,12 @@ object ImageSearch {
     }
 
     /**
-     * Google Images, with the same kinds of filters as Playnite's "Search on Google":
-     * size ("any", "large", "medium"), transparent background, and shape ("any", "tall", "wide").
+     * Google Images search page, with the same kinds of filters as Playnite's "Search on Google":
+     * size ("any", "large", "medium"), transparent background, and shape ("any", "tall", "wide", "square").
+     * Google only answers browsers that run JavaScript, so the app loads this in a hidden WebView
+     * and hands the finished page to parseGoogle.
      */
-    fun google(query: String, size: String, transparent: Boolean, shape: String): List<ImageResult> {
+    fun googleUrl(query: String, size: String, transparent: Boolean, shape: String): String {
         val tbs = buildList {
             when (size) {
                 "large" -> add("isz:l")
@@ -98,13 +100,14 @@ object ImageSearch {
                 "square" -> add("iar:s")
             }
         }.joinToString(",")
-        val url = "https://www.google.com/search?tbm=isch&hl=en&safe=active&q=" + URLEncoder.encode(query.trim(), "UTF-8") +
+        return "https://www.google.com/search?tbm=isch&hl=en&safe=active&q=" + URLEncoder.encode(query.trim(), "UTF-8") +
             (if (tbs.isNotEmpty()) "&tbs=" + URLEncoder.encode(tbs, "UTF-8") else "")
-        val (code, html) = get(url, mapOf("User-Agent" to DESKTOP_UA, "Accept-Language" to "en-US,en;q=0.9"))
-        if (code !in 200..299) throw SearchException("Google answered $code. Try again in a bit or use another tab.")
+    }
 
-        // Google's page carries each result as ["thumb",h,w] followed by ["full image",h,w].
-        val text = html.replace("\\\\u003d", "=").replace("\\\\u0026", "&").replace("\\u003d", "=").replace("\\u0026", "&")
+    /** Google's page carries each result as ["thumb",h,w] followed by ["full image",h,w]. */
+    fun parseGoogle(html: String): List<ImageResult> {
+        val text = html.replace("\\\\u003d", "=").replace("\\\\u0026", "&")
+            .replace("\\u003d", "=").replace("\\u0026", "&")
         val pattern = Regex("\\[\"(https?://[^\"]+?)\",(\\d+),(\\d+)\\]")
         val results = ArrayList<ImageResult>()
         val seen = HashSet<String>()
@@ -120,9 +123,8 @@ object ImageSearch {
             if (link.contains("google.com") || !seen.add(link)) continue
             results.add(ImageResult(url = link, thumbUrl = pendingThumb ?: link, width = w, height = h, label = if (w > 0) "${w}×$h" else ""))
             pendingThumb = null
-            if (results.size >= 60) break
+            if (results.size >= 80) break
         }
-        if (results.isEmpty()) throw SearchException("Google didn't send any pictures back. It sometimes blocks apps; try again later or use another tab.")
         return results
     }
 }

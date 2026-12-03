@@ -1,6 +1,13 @@
 package io.github.anikiremote.ui
 
 import android.content.Intent
+import org.json.JSONArray
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.WebViewClient
+import android.webkit.WebView
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -70,7 +77,7 @@ import org.json.JSONObject
 
 /**
  * Choose a new cover or background: SteamGridDB, the PC's Playnite metadata sources, or Google
- * Images, each with its own filters. Picking one sends it to Playnite (the PC downloads it).
+ * Images (searched in a hidden browser, since Google needs JavaScript), each with its own filters. Picking one sends it to Playnite (the PC downloads it).
  */
 @Composable
 fun ImagePickerScreen(id: String, kind: String, gameName: String, onDone: () -> Unit) {
@@ -376,24 +383,19 @@ private fun PlayniteTab(id: String, kind: String, onPick: (ImageResult) -> Unit)
 
 @Composable
 private fun GoogleTab(gameName: String, background: Boolean, onPick: (ImageResult) -> Unit) {
-    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf(gameName + if (background) " wallpaper" else " cover") }
     var size by rememberSaveable { mutableStateOf("large") }
     var shape by rememberSaveable { mutableStateOf(if (background) "wide" else "tall") }
     var transparent by rememberSaveable { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<ImageResult>?>(null) }
-    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // The search page being loaded in the hidden browser (null = idle).
+    var loading by remember { mutableStateOf<String?>(null) }
 
     fun search() {
         if (query.isBlank()) return
-        busy = true
         error = null
-        scope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { ImageSearch.google(query, size, transparent, shape) } }
-            busy = false
-            r.onSuccess { results = it }.onFailure { error = it.message ?: "Search failed." }
-        }
+        loading = ImageSearch.googleUrl(query, size, transparent, shape)
     }
 
     LaunchedEffect(Unit) { if (results == null) search() }
@@ -404,22 +406,100 @@ private fun GoogleTab(gameName: String, background: Boolean, onPick: (ImageResul
             size = it
             search()
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                Chips(listOf("any" to "Any shape", "tall" to "Tall", "wide" to "Wide", "square" to "Square"), shape) {
-                    shape = it
-                    search()
-                }
-            }
+        Chips(listOf("any" to "Any shape", "tall" to "Tall", "wide" to "Wide", "square" to "Square"), shape) {
+            shape = it
+            search()
         }
         Chips(listOf("off" to "Any background", "on" to "Transparent"), if (transparent) "on" else "off") {
             transparent = it == "on"
             search()
         }
+
+        loading?.let { url ->
+            key(url) {
+                HiddenPageReader(url) { html ->
+                    val found = html?.let { ImageSearch.parseGoogle(it) } ?: emptyList()
+                    when {
+                        found.isNotEmpty() -> {
+                            results = found
+                            loading = null
+                            true
+                        }
+                        html == null -> {
+                            error = "Google didn't load. Check your connection and try again."
+                            loading = null
+                            true
+                        }
+                        else -> false // not there yet (redirect or still building); look again
+                    }
+                }
+            }
+        }
+
         when {
-            busy -> Message("Searching Google Images...", busy = true)
+            loading != null -> Message("Searching Google Images...", busy = true)
             error != null -> Message(error ?: "")
+            results?.isEmpty() == true -> Message("No pictures found. Try other words or filters.")
             results != null -> ResultsGrid(results ?: emptyList(), background, onPick)
         }
     }
+}
+
+/**
+ * Loads a page in an invisible browser (Google only answers browsers that run JavaScript) and
+ * passes its finished HTML to onHtml. onHtml returns true when it got what it needed; otherwise
+ * the page is read again a moment later. After ~25 s it gives up with null.
+ */
+@Composable
+private fun HiddenPageReader(url: String, onHtml: (String?) -> Boolean) {
+    val handle by rememberUpdatedState(onHtml)
+    val done = remember(url) { booleanArrayOf(false) }
+
+    LaunchedEffect(url) {
+        delay(25_000)
+        if (!done[0]) {
+            done[0] = true
+            handle(null)
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.size(1.dp),
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.userAgentString = ImageSearch.DESKTOP_UA
+                settings.blockNetworkImage = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                var attempts = 0
+                fun read(view: WebView, delayMs: Long) {
+                    view.postDelayed({
+                        if (done[0]) return@postDelayed
+                        view.evaluateJavascript("document.documentElement.outerHTML") { result ->
+                            if (done[0]) return@evaluateJavascript
+                            val html = runCatching { JSONArray("[$result]").getString(0) }.getOrNull() ?: ""
+                            if (handle(html)) {
+                                done[0] = true
+                            } else if (++attempts < 6) {
+                                read(view, 1500)
+                            }
+                        }
+                    }, delayMs)
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, loadedUrl: String?) {
+                        attempts = 0
+                        read(view, 1200)
+                    }
+                }
+                loadUrl(url)
+            }
+        },
+        onRelease = { web ->
+            web.stopLoading()
+            web.destroy()
+        }
+    )
 }
