@@ -184,23 +184,40 @@ object WakeOnLan {
 }
 
 object Images {
-    private val cache = LruCache<String, Bitmap>(40)
+    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
 
     fun cached(url: String): Bitmap? = cache.get(url)
 
-    /** Downloads an image (Spotify album art). Blocking. */
-    fun load(url: String): Bitmap? {
+    /** Downloads an image (album art, search results), shrunk to about maxSize px. Blocking. */
+    fun load(url: String, maxSize: Int = 640): Bitmap? {
+        val key = "$maxSize|$url"
+        cache.get(key)?.let { return it }
         cache.get(url)?.let { return it }
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 4000
-            connection.readTimeout = 6000
-            connection.inputStream.use { stream ->
-                BitmapFactory.decodeStream(stream)
-            }?.also { cache.put(url, it) }
+            connection.connectTimeout = 6000
+            connection.readTimeout = 12000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
+            val bytes = connection.inputStream.use { it.readBytes() }
+            decodeSampled(bytes, maxSize)?.also {
+                cache.put(key, it)
+                if (maxSize >= 640) cache.put(url, it)
+            }
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun decodeSampled(bytes: ByteArray, maxSize: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSize) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     fun decodeBase64(data: String?): Bitmap? {

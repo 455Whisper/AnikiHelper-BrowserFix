@@ -31,6 +31,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.anikiremote.ui.AnikiTheme
 import io.github.anikiremote.ui.Bg
 import io.github.anikiremote.ui.ControllerScreen
+import io.github.anikiremote.ui.EditScreen
+import io.github.anikiremote.ui.GameScreen
+import io.github.anikiremote.ui.ImagePickerScreen
 import io.github.anikiremote.ui.LibraryScreen
 import io.github.anikiremote.ui.PairScreen
 import io.github.anikiremote.ui.SettingsScreen
@@ -83,7 +86,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** The controller is home; the library and settings open from its top bar (EXTRA_TAB 2 / 3 open them directly). */
-private enum class Page { Controller, Library, Settings }
+private enum class Page { Controller, Library, Settings, Game, Edit, Picker }
 
 @Composable
 private fun AppRoot(requestedTab: MutableIntState) {
@@ -120,6 +123,8 @@ private fun AppRoot(requestedTab: MutableIntState) {
     }
 
     var page by rememberSaveable { mutableStateOf(Page.Controller) }
+    var gameId by rememberSaveable { mutableStateOf("") }
+    var pickKind by rememberSaveable { mutableStateOf("cover") }
     LaunchedEffect(requestedTab.intValue) {
         when (requestedTab.intValue) {
             -1 -> return@LaunchedEffect
@@ -129,7 +134,15 @@ private fun AppRoot(requestedTab: MutableIntState) {
         }
         requestedTab.intValue = -1
     }
-    BackHandler(enabled = page != Page.Controller) { page = Page.Controller }
+    fun back() {
+        page = when (page) {
+            Page.Picker -> Page.Edit
+            Page.Edit -> Page.Game
+            Page.Game -> Page.Library
+            else -> Page.Controller
+        }
+    }
+    BackHandler(enabled = page != Page.Controller) { back() }
 
     Scaffold(containerColor = Bg) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -139,7 +152,20 @@ private fun AppRoot(requestedTab: MutableIntState) {
                     onLibrary = { page = Page.Library },
                     onSettings = { page = Page.Settings }
                 )
-                Page.Library -> LibraryScreen(state, onBack = { page = Page.Controller })
+                Page.Library -> LibraryScreen(state, onBack = { page = Page.Controller }, onOpen = {
+                    gameId = it
+                    page = Page.Game
+                })
+                Page.Game -> GameScreen(gameId, state, onBack = { back() }, onEdit = { page = Page.Edit })
+                Page.Edit -> EditScreen(gameId, state, onBack = { back() }, onPick = {
+                    pickKind = it
+                    page = Page.Picker
+                })
+                Page.Picker -> {
+                    val name = Remote.savedDetails(gameId)?.name
+                        ?: Remote.library.value?.firstOrNull { it.id == gameId }?.name ?: ""
+                    ImagePickerScreen(gameId, pickKind, name, onDone = { back() })
+                }
                 Page.Settings -> SettingsScreen(
                     state,
                     onBack = { page = Page.Controller },

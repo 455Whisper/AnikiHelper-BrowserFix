@@ -146,7 +146,7 @@ fun NowPlayingCard(status: Status?, modifier: Modifier = Modifier, trailing: (@C
         value = artUrl?.let { url -> withContext(Dispatchers.IO) { Images.load(url) } }
     }
     val gameShown = game ?: status?.last
-    val cover = remember(gameShown?.id, coverVersion) { gameShown?.id?.let { Remote.cover(it) } }
+    val cover = remember(gameShown?.id, gameShown?.coverStamp, coverVersion) { gameShown?.let { Remote.cover(it.id, it.coverStamp) } }
     val picture = if (showMusic) art else cover
 
     val title: String
@@ -213,6 +213,32 @@ fun NowPlayingCard(status: Status?, modifier: Modifier = Modifier, trailing: (@C
         if (trailing != null) {
             Spacer(Modifier.width(8.dp))
             trailing()
+        }
+    }
+}
+
+/** A picture from the web (url) or sent as base64 (data), loaded off the main thread. */
+@Composable
+fun NetImage(
+    url: String?,
+    data: String? = null,
+    modifier: Modifier = Modifier,
+    maxSize: Int = 480,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val bitmap by produceState<Bitmap?>(initialValue = url?.let { Images.cached("$maxSize|$it") }, url, data) {
+        value = withContext(Dispatchers.IO) {
+            when {
+                data != null -> Images.decodeBase64(data)
+                url != null -> Images.load(url, maxSize)
+                else -> null
+            }
+        }
+    }
+    Box(modifier.background(Surface2), contentAlignment = Alignment.Center) {
+        val b = bitmap
+        if (b != null) {
+            Image(bitmap = b.asImageBitmap(), contentDescription = null, contentScale = contentScale, modifier = Modifier.matchParentSize())
         }
     }
 }

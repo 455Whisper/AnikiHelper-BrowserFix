@@ -32,6 +32,7 @@ namespace AnikiHelper.Services.Remote
         public Action<Guid> Launch;
         public Action Quit;
         public Func<JObject> Context;                 // {c: "hub"|"game"|"browser"|"desktop", label}
+        public Func<string, JObject, Task<JObject>> Command; // game details / editing (RemoteGameEditor); UI thread
     }
 
     /// <summary>
@@ -561,7 +562,27 @@ namespace AnikiHelper.Services.Remote
                     return;
 
                 default:
-                    reply(new JObject { ["t"] = "error", ["error"] = "unknown command " + type });
+                    if (hooks.Command == null)
+                    {
+                        reply(new JObject { ["t"] = "error", ["error"] = "unknown command " + type });
+                        return;
+                    }
+
+                    OnUiAsync(async () =>
+                    {
+                        JObject result;
+                        try
+                        {
+                            result = await hooks.Command(type, m);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger?.Warn(ex, "[AnikiHelper][Remote] '" + type + "' failed.");
+                            result = new JObject { ["t"] = type, ["ok"] = false, ["error"] = ex.Message };
+                        }
+
+                        reply(result ?? new JObject { ["t"] = "error", ["error"] = "unknown command " + type });
+                    });
                     return;
             }
         }
@@ -599,7 +620,7 @@ namespace AnikiHelper.Services.Remote
             };
         }
 
-        private static string Thumbnail(string path, int width)
+        internal static string Thumbnail(string path, int width)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {

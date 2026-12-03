@@ -264,6 +264,7 @@ namespace AnikiHelper
         private readonly AnikiWebBrowserService webBrowserService;
         private global::AnikiHelper.Services.WebBrowser.YouTubeCastReceiver youTubeCastReceiver;
         private global::AnikiHelper.Services.Remote.AnikiRemoteServer remoteServer;
+        private global::AnikiHelper.Services.Remote.RemoteGameEditor remoteGameEditor;
         private readonly AnikiSpotifyPanelService spotifyPanelService;
         private readonly Services.Spotify.ScreenSaverNowPlaying screenSaverNowPlaying;
         private readonly AnikiVisualizerService visualizerService;
@@ -10613,7 +10614,16 @@ namespace AnikiHelper
                             catch (Exception ex) { logger?.Warn(ex, "[AnikiHelper][Remote] Launch failed."); }
                         },
                         Quit = () => inGameOverlayService?.ConfirmQuitGame(),
-                        Context = RemoteContext
+                        Context = RemoteContext,
+                        Command = (type, message) =>
+                        {
+                            if (remoteGameEditor == null)
+                            {
+                                remoteGameEditor = new global::AnikiHelper.Services.Remote.RemoteGameEditor(PlayniteApi, logger);
+                            }
+
+                            return remoteGameEditor.Handle(type, message);
+                        }
                     });
                 remoteServer.Start();
             }
@@ -10639,7 +10649,9 @@ namespace AnikiHelper
                 ["last"] = game.LastActivity.HasValue
                     ? (long)(game.LastActivity.Value.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds
                     : 0L,
-                ["playtime"] = (long)game.Playtime
+                ["playtime"] = (long)game.Playtime,
+                ["cs"] = global::AnikiHelper.Services.Remote.RemoteGameEditor.Stamp(game.CoverImage),
+                ["bs"] = global::AnikiHelper.Services.Remote.RemoteGameEditor.Stamp(game.BackgroundImage)
             };
         }
 

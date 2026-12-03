@@ -16,6 +16,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ConnState { Off, Connecting, Connected, Unpaired }
 
@@ -25,7 +30,9 @@ data class GameItem(
     val installed: Boolean,
     val favorite: Boolean,
     val lastPlayed: Long,
-    val playtime: Long
+    val playtime: Long,
+    val coverStamp: String = "",
+    val bgStamp: String = ""
 )
 
 /** A fullscreen quick-selection filter preset from Playnite, with its games in order. */
@@ -69,8 +76,11 @@ object Remote {
     private val _coverVersion = MutableStateFlow(0)
     val coverVersion: StateFlow<Int> = _coverVersion
 
-    private val covers = ConcurrentHashMap<String, Bitmap>()
-    private val coverRequested = ConcurrentHashMap.newKeySet<String>()
+    // id -> (stamp, picture). Covers live on disk too (Store) so the library works offline.
+    private val covers = ConcurrentHashMap<String, Pair<String, Bitmap>>()
+    private val coverRequested = ConcurrentHashMap<String, String>()
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val ridCounter = AtomicInteger()
 
     private val writer = Executors.newSingleThreadExecutor()
     @Volatile private var running = false
@@ -101,6 +111,9 @@ object Remote {
 
     fun start(context: Context) {
         app = context.applicationContext
+        if (_library.value == null) {
+            Store.loadLibrary(app)?.let { text -> runCatching { parseLibrary(JSONObject(text)) } }
+        }
         if (_context.value.label.isEmpty()) {
             _context.value = PcContext(Prefs.widgetContext(app), Prefs.widgetLabel(app))
         }
@@ -171,6 +184,7 @@ object Remote {
     }
 
     private fun handle(o: JSONObject) {
+        o.optString("rid").takeIf { it.isNotEmpty() }?.let { rid -> pending.remove(rid)?.complete(o) }
         when (o.optString("t")) {
             "hello" -> {
                 if (o.optBoolean("ok")) {
@@ -188,37 +202,17 @@ object Remote {
                 maybeUpdateWidget(o)
             }
             "library" -> {
-                val arr = o.optJSONArray("games")
-                val list = ArrayList<GameItem>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        parseGame(arr.optJSONObject(i))?.let { list.add(it) }
-                    }
-                }
-                val filterList = ArrayList<LibraryFilter>()
-                val fa = o.optJSONArray("filters")
-                if (fa != null) {
-                    for (i in 0 until fa.length()) {
-                        val f = fa.optJSONObject(i) ?: continue
-                        val ids = f.optJSONArray("ids")
-                        val idList = ArrayList<String>()
-                        if (ids != null) for (j in 0 until ids.length()) idList.add(ids.optString(j))
-                        filterList.add(LibraryFilter(f.optString("id"), f.optString("name"), idList))
-                    }
-                }
-                _filters.value = filterList
-                _library.value = list
+                o.remove("rid")
+                parseLibrary(o)
+                Store.saveLibrary(app, o.toString())
             }
             "cover" -> {
                 val id = o.optString("id")
                 val bitmap = Images.decodeBase64(o.optString("img"))
+                val stamp = coverRequested[id] ?: ""
                 if (id.isNotEmpty() && bitmap != null) {
-                    covers[id] = bitmap
-                    runCatching {
-                        coverFile(id).apply { parentFile?.mkdirs() }.outputStream().use {
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)
-                        }
-                    }
+                    covers[id] = stamp to bitmap
+                    Store.saveImage(app, "covers", id, stamp, bitmap)
                     _coverVersion.value = _coverVersion.value + 1
                 }
             }
@@ -270,22 +264,118 @@ object Remote {
     fun requestStatus() = send(JSONObject().put("t", "status"))
     fun requestLibrary() = send(JSONObject().put("t", "library"))
 
-    fun cover(id: String): Bitmap? {
-        covers[id]?.let { return it }
-        val file = coverFile(id)
-        if (file.exists()) {
-            BitmapFactory.decodeFile(file.absolutePath)?.let {
-                covers[id] = it
+    private fun parseLibrary(o: JSONObject) {
+        val arr = o.optJSONArray("games")
+        val list = ArrayList<GameItem>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                parseGame(arr.optJSONObject(i))?.let { list.add(it) }
+            }
+        }
+        val filterList = ArrayList<LibraryFilter>()
+        val fa = o.optJSONArray("filters")
+        if (fa != null) {
+            for (i in 0 until fa.length()) {
+                val f = fa.optJSONObject(i) ?: continue
+                val ids = f.optJSONArray("ids")
+                val idList = ArrayList<String>()
+                if (ids != null) for (j in 0 until ids.length()) idList.add(ids.optString(j))
+                filterList.add(LibraryFilter(f.optString("id"), f.optString("name"), idList))
+            }
+        }
+        _filters.value = filterList
+        _library.value = list
+    }
+
+    /** Sends a command and waits for its reply (null when offline or no answer in time). */
+    suspend fun request(o: JSONObject, timeoutMs: Long = 20_000): JSONObject? {
+        if (!isConnected) return null
+        val rid = "r" + ridCounter.incrementAndGet()
+        val reply = CompletableDeferred<JSONObject>()
+        pending[rid] = reply
+        send(o.put("rid", rid))
+        return try {
+            withTimeoutOrNull(timeoutMs) { reply.await() }
+        } finally {
+            pending.remove(rid)
+        }
+    }
+
+    private fun stampOf(id: String): String? =
+        _library.value?.firstOrNull { it.id == id }?.coverStamp
+            ?: _status.value?.let { s -> listOfNotNull(s.game, s.last).firstOrNull { it.id == id }?.coverStamp }
+
+    /**
+     * A game's cover: from memory, then the phone's saved copy, and (when connected) asks the PC
+     * for it if the saved one is missing or out of date. While offline, any saved copy is shown.
+     */
+    fun cover(id: String, stamp: String? = null): Bitmap? {
+        val want = stamp ?: stampOf(id)
+        val inMemory = covers[id]
+        if (inMemory != null && (want == null || inMemory.first == want)) return inMemory.second
+        if (want != null && want.isNotEmpty()) {
+            Store.decode(Store.imageFile(app, "covers", id, want).takeIf { it.exists() })?.let {
+                covers[id] = want to it
                 return it
             }
         }
-        if (_state.value == ConnState.Connected && coverRequested.add(id)) {
+        val fallback = inMemory?.second ?: Store.decode(Store.anyImage(app, "covers", id))?.also { covers[id] = "" to it }
+        if (want != null && want.isNotEmpty() && isConnected && coverRequested[id] != want) {
+            coverRequested[id] = want
             send(JSONObject().put("t", "cover").put("id", id).put("w", 300))
+        }
+        return fallback
+    }
+
+    /** A game's background picture, saved on the phone like covers. */
+    suspend fun background(id: String, stamp: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (stamp.isNotEmpty()) {
+            Store.decode(Store.imageFile(app, "backgrounds", id, stamp).takeIf { it.exists() })?.let { return@withContext it }
+        }
+        val saved = Store.decode(Store.anyImage(app, "backgrounds", id))
+        if (stamp.isEmpty() || !isConnected) return@withContext saved
+        val reply = request(JSONObject().put("t", "image").put("id", id).put("kind", "background").put("w", 1280), 30_000)
+        val bitmap = Images.decodeBase64(reply?.optString("img"))
+        if (bitmap != null) {
+            Store.saveImage(app, "backgrounds", id, reply?.optString("stamp")?.ifEmpty { stamp } ?: stamp, bitmap)
+            bitmap
+        } else saved
+    }
+
+    /** Full-size cover for the game page / editor. */
+    suspend fun bigCover(id: String, stamp: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (!isConnected || stamp.isEmpty()) return@withContext cover(id, stamp)
+        val reply = request(JSONObject().put("t", "image").put("id", id).put("kind", "cover").put("w", 600), 30_000)
+        Images.decodeBase64(reply?.optString("img")) ?: cover(id, stamp)
+    }
+
+    /** Saved details first (works offline); fresh ones replace them when connected. */
+    fun savedDetails(id: String): GameDetails? =
+        Store.loadDetails(app, id)?.let { runCatching { GameDetails.parse(JSONObject(it)) }.getOrNull() }
+
+    suspend fun details(id: String): GameDetails? {
+        val reply = request(JSONObject().put("t", "details").put("id", id)) ?: return null
+        if (reply.optBoolean("ok", true) && reply.optString("t") == "details") {
+            reply.remove("rid")
+            Store.saveDetails(app, id, reply.toString())
+            return GameDetails.parse(reply)
         }
         return null
     }
 
-    private fun coverFile(id: String) = File(File(app.cacheDir, "covers"), "$id.jpg")
+    /** After an edit: remember the new details and refresh the list (names, cover stamps). */
+    fun applyEdit(reply: JSONObject) {
+        val id = reply.optString("id")
+        if (id.isEmpty()) return
+        val copy = JSONObject(reply.toString())
+        copy.remove("rid")
+        copy.put("t", "details")
+        Store.saveDetails(app, id, copy.toString())
+        covers.remove(id)
+        coverRequested.remove(id)
+        requestLibrary()
+        _coverVersion.value = _coverVersion.value + 1
+    }
 
     // ---- parsing ----
 
@@ -299,7 +389,9 @@ object Remote {
             installed = o.optBoolean("installed"),
             favorite = o.optBoolean("fav"),
             lastPlayed = o.optLong("last"),
-            playtime = o.optLong("playtime")
+            playtime = o.optLong("playtime"),
+            coverStamp = o.optString("cs", ""),
+            bgStamp = o.optString("bs", "")
         )
     }
 
@@ -333,7 +425,7 @@ object Remote {
         lastWidgetJson = json
         lastWidgetUpdate = now
         val gameId = (copy.optJSONObject("game") ?: copy.optJSONObject("last"))?.optString("id")
-        val cover = gameId?.let { covers[it] ?: cover(it) }
+        val cover = gameId?.let { cover(it) }
         Thread {
             RemoteWidget.render(app, copy, cover)
         }.start()

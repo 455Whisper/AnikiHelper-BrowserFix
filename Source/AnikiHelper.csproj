@@ -152,6 +152,7 @@
     <Compile Include="Services\WebBrowser\YouTubeCastReceiver.cs" />
     <Compile Include="Services\Remote\AnikiRemoteServer.cs" />
     <Compile Include="Services\Remote\RemoteInput.cs" />
+    <Compile Include="Services\Remote\RemoteGameEditor.cs" />
     <Compile Include="Services\Spotify\SpotifyApiClient.cs" />
     <Compile Include="Services\Spotify\SpotifyCoverLoader.cs" />
     <Compile Include="Services\Spotify\WaveProgressBar.cs" />

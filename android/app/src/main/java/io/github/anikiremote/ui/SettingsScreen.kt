@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import io.github.anikiremote.BuildConfig
 import io.github.anikiremote.ConnState
 import io.github.anikiremote.LiveService
 import io.github.anikiremote.Prefs
+import io.github.anikiremote.Store
 import io.github.anikiremote.UpdateCheck
 import io.github.anikiremote.WakeOnLan
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +115,33 @@ fun SettingsScreen(state: ConnState, onBack: () -> Unit, onForget: () -> Unit) {
                 onValueChangeFinished = { Prefs.setTouchpadSpeed(context, speed) },
                 valueRange = 0.4f..2.5f
             )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Section("Library on this phone") {
+            var used by remember { mutableStateOf(Store.size(context)) }
+            var key by remember { mutableStateOf(Prefs.sgdbKey(context)) }
+            Text(
+                "Your library, covers, backgrounds and game details are saved here so they work offline. They update whenever the PC is connected. Using ${"%.1f".format(used / 1_048_576.0)} MB.",
+                color = TextDim,
+                fontSize = 13.sp
+            )
+            TextButton(onClick = {
+                Store.clear(context)
+                used = Store.size(context)
+            }) { Text("Clear saved library", color = AccentPink) }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = key,
+                onValueChange = {
+                    key = it.trim()
+                    Prefs.setSgdbKey(context, key)
+                },
+                singleLine = true,
+                label = { Text("SteamGridDB API key") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("Used to search covers and backgrounds. Free at steamgriddb.com → Preferences → API.", color = TextDim, fontSize = 12.sp)
         }
 
         Spacer(Modifier.height(16.dp))

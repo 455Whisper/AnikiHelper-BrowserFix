@@ -29,6 +29,9 @@ object Prefs {
     fun askedNotifications(context: Context): Boolean = sp(context).getBoolean("askedNotif", false)
     fun setAskedNotifications(context: Context) = sp(context).edit().putBoolean("askedNotif", true).apply()
 
+    fun sgdbKey(context: Context): String = sp(context).getString("sgdbKey", null) ?: ""
+    fun setSgdbKey(context: Context, key: String) = sp(context).edit().putString("sgdbKey", key.trim()).apply()
+
     fun isPaired(context: Context): Boolean = host(context) != null && token(context) != null
 
     fun savePairing(context: Context, host: String, port: Int, token: String, pcName: String?, mac: String?) {

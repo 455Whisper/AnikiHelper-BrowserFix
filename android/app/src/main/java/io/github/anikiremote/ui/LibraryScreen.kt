@@ -62,12 +62,11 @@ private val fallbackFilters = listOf("Recent", "All", "Installed", "Favorites")
  * (each in the preset's own order), with search. Tap a game to launch it.
  */
 @Composable
-fun LibraryScreen(state: ConnState, onBack: () -> Unit) {
+fun LibraryScreen(state: ConnState, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val library by Remote.library.collectAsState()
     val presets by Remote.filters.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var launching by remember { mutableStateOf<GameItem?>(null) }
 
     LaunchedEffect(state) {
         if (state == ConnState.Connected) Remote.requestLibrary()
@@ -133,7 +132,8 @@ fun LibraryScreen(state: ConnState, onBack: () -> Unit) {
 
         when {
             library == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (state == ConnState.Connected) CircularProgressIndicator() else Text("Connecting...", color = TextDim)
+                if (state == ConnState.Connected) CircularProgressIndicator()
+                else Text("Connect to your PC once to save your library on this phone.", color = TextDim, textAlign = TextAlign.Center)
             }
             shown.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No games here.", color = TextDim)
@@ -145,32 +145,17 @@ fun LibraryScreen(state: ConnState, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(shown, key = { it.id }) { game ->
-                    GameTile(game) { launching = game }
+                    GameTile(game) { onOpen(game.id) }
                 }
             }
         }
-    }
-
-    launching?.let { game ->
-        AlertDialog(
-            onDismissRequest = { launching = null },
-            title = { Text(game.name) },
-            text = { Text(if (game.installed) "Start this game on the PC?" else "This game isn't installed. Ask Playnite to install it?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    Remote.launch(game.id)
-                    launching = null
-                }) { Text(if (game.installed) "Play" else "Install") }
-            },
-            dismissButton = { TextButton(onClick = { launching = null }) { Text("Cancel") } }
-        )
     }
 }
 
 @Composable
 private fun GameTile(game: GameItem, onClick: () -> Unit) {
     val coverVersion by Remote.coverVersion.collectAsState()
-    val cover = remember(game.id, coverVersion) { Remote.cover(game.id) }
+    val cover = remember(game.id, game.coverStamp, coverVersion) { Remote.cover(game.id, game.coverStamp) }
     Column(Modifier.clickable(onClick = onClick)) {
         Box(
             Modifier
