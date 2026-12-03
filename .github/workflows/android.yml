@@ -1,0 +1,61 @@
+name: Build Aniki Remote (Android)
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # A fixed signing key (repo secrets) lets new versions install over old ones.
+      # Without it the APK gets a throwaway debug key and each update needs an uninstall first.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aniki-remote.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/aniki-remote.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not set; using a debug key."
+          fi
+
+      - name: Build APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: gradle -p android assembleRelease -PversionCode=${{ github.run_number }} --no-daemon --stacktrace
+
+      - name: Rename
+        run: cp android/app/build/outputs/apk/release/app-release.apk "AnikiRemote-1.${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnikiRemote-APK
+          path: AnikiRemote-*.apk
+
+      # Never marked "latest": the plugin's updater reads releases/latest.
+      - name: Publish release
+        if: github.ref == 'refs/heads/v1.6.6-browserfix'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=${{ github.run_number }}
+          msg=$(git log -1 --pretty=%s)
+          gh release create "app-$n" "AnikiRemote-1.$n.apk" --title "Aniki Remote 1.$n" --notes "$msg" --target "$GITHUB_SHA" --latest=false

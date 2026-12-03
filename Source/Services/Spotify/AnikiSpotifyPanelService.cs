@@ -3202,6 +3202,38 @@ namespace AnikiHelper.Services.Spotify
 
         // ======================= actions =======================
 
+        /// <summary>Phone remote / widget: "toggle", "play", "pause", "next" or "prev". Run on the UI thread.</summary>
+        public async Task RemoteCommandAsync(string action)
+        {
+            if (!api.IsSignedIn)
+            {
+                return;
+            }
+
+            switch ((action ?? string.Empty).ToLowerInvariant())
+            {
+                case "next":
+                    await NextAsync();
+                    break;
+                case "prev":
+                    await PreviousAsync();
+                    break;
+                case "play":
+                    await PlayerCommandAsync(HttpMethod.Put, "/me/player/play", null);
+                    break;
+                case "pause":
+                    await PlayerCommandAsync(HttpMethod.Put, "/me/player/pause", null);
+                    break;
+                default:
+                    var now = await FetchCurrentlyPlayingAsync();
+                    var playing = (bool?)now?["is_playing"] ?? false;
+                    await PlayerCommandAsync(HttpMethod.Put, playing ? "/me/player/pause" : "/me/player/play", null);
+                    break;
+            }
+
+            currentlyPlayingStale = true;
+        }
+
         private async Task TogglePlayAsync()
         {
             if (isPlaying)

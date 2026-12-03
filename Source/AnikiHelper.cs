@@ -263,6 +263,7 @@ namespace AnikiHelper
         private readonly InGameOverlayService inGameOverlayService;
         private readonly AnikiWebBrowserService webBrowserService;
         private global::AnikiHelper.Services.WebBrowser.YouTubeCastReceiver youTubeCastReceiver;
+        private global::AnikiHelper.Services.Remote.AnikiRemoteServer remoteServer;
         private readonly AnikiSpotifyPanelService spotifyPanelService;
         private readonly Services.Spotify.ScreenSaverNowPlaying screenSaverNowPlaying;
         private readonly AnikiVisualizerService visualizerService;
@@ -10578,6 +10579,352 @@ namespace AnikiHelper
             {
                 return "<unknown>";
             }
+        }
+
+        // ======================= Aniki Remote (phone app) =======================
+
+        private void StartRemoteServer()
+        {
+            if (remoteServer != null)
+            {
+                return;
+            }
+
+            try
+            {
+                remoteServer = new global::AnikiHelper.Services.Remote.AnikiRemoteServer(
+                    logger,
+                    Path.Combine(GetPluginUserDataPath(), "Remote"),
+                    new global::AnikiHelper.Services.Remote.RemoteHooks
+                    {
+                        Button = HandleRemoteButton,
+                        Status = RemoteStatus,
+                        Music = () => spotifyPanelService != null
+                            ? spotifyPanelService.FetchCurrentlyPlayingAsync()
+                            : Task.FromResult<Newtonsoft.Json.Linq.JObject>(null),
+                        Spotify = action => spotifyPanelService != null
+                            ? spotifyPanelService.RemoteCommandAsync(action)
+                            : Task.CompletedTask,
+                        Library = RemoteLibrary,
+                        CoverPath = RemoteCoverPath,
+                        Launch = id =>
+                        {
+                            try { PlayniteApi?.StartGame(id); }
+                            catch (Exception ex) { logger?.Warn(ex, "[AnikiHelper][Remote] Launch failed."); }
+                        },
+                        Quit = () => inGameOverlayService?.ConfirmQuitGame()
+                    });
+                remoteServer.Start();
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][Remote] Remote server failed to start.");
+            }
+        }
+
+        private Newtonsoft.Json.Linq.JObject RemoteGameJson(Game game)
+        {
+            if (game == null)
+            {
+                return null;
+            }
+
+            return new Newtonsoft.Json.Linq.JObject
+            {
+                ["id"] = game.Id.ToString(),
+                ["name"] = game.Name ?? string.Empty,
+                ["installed"] = game.IsInstalled,
+                ["fav"] = game.Favorite,
+                ["last"] = game.LastActivity.HasValue
+                    ? (long)(game.LastActivity.Value.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds
+                    : 0L,
+                ["playtime"] = (long)game.Playtime
+            };
+        }
+
+        private Newtonsoft.Json.Linq.JObject RemoteStatus()
+        {
+            var games = PlayniteApi?.Database?.Games;
+            var running = games?.FirstOrDefault(g => g != null && (g.IsRunning || g.IsLaunching));
+            var last = games?
+                .Where(g => g != null && g.LastActivity.HasValue && !g.Hidden)
+                .OrderByDescending(g => g.LastActivity.Value)
+                .FirstOrDefault();
+            return new Newtonsoft.Json.Linq.JObject
+            {
+                ["game"] = RemoteGameJson(running),
+                ["last"] = RemoteGameJson(last),
+                ["overlay"] = inGameOverlayService?.IsOverlayVisible == true
+            };
+        }
+
+        private Newtonsoft.Json.Linq.JArray RemoteLibrary()
+        {
+            var list = new Newtonsoft.Json.Linq.JArray();
+            var games = PlayniteApi?.Database?.Games;
+            if (games == null)
+            {
+                return list;
+            }
+
+            foreach (var game in games.Where(g => g != null && !g.Hidden).OrderBy(g => string.IsNullOrEmpty(g.SortingName) ? (g.Name ?? string.Empty) : g.SortingName, StringComparer.CurrentCultureIgnoreCase))
+            {
+                list.Add(RemoteGameJson(game));
+            }
+
+            return list;
+        }
+
+        private string RemoteCoverPath(Guid id)
+        {
+            try
+            {
+                var game = PlayniteApi?.Database?.Games?.Get(id);
+                var cover = game?.CoverImage;
+                if (string.IsNullOrEmpty(cover) || cover.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                return PlayniteApi.Database.GetFullFilePath(cover);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// A button on the phone. While Playnite (or the overlay, browser, Spotify panel...) is in
+        /// front it behaves like the same button on a real pad: Playnite's own input first, the
+        /// D-pad mirrored as arrow keys, then the event plugins get. While a game is in front it
+        /// becomes a key press for the game (OK = Enter, Back/Menu = Escape).
+        /// </summary>
+        private void HandleRemoteButton(string name, bool pressed)
+        {
+            if (name == "guide")
+            {
+                if (!pressed)
+                {
+                    return;
+                }
+
+                if (inGameOverlayService?.IsOverlayVisible == true)
+                {
+                    inGameOverlayService.HideOverlay();
+                }
+                else
+                {
+                    inGameOverlayService?.ToggleOverlay();
+                }
+
+                return;
+            }
+
+            ControllerInput button;
+            ushort arrow = 0;
+            switch (name)
+            {
+                case "up": button = ControllerInput.DPadUp; arrow = global::AnikiHelper.Services.Remote.RemoteInput.VK_UP; break;
+                case "down": button = ControllerInput.DPadDown; arrow = global::AnikiHelper.Services.Remote.RemoteInput.VK_DOWN; break;
+                case "left": button = ControllerInput.DPadLeft; arrow = global::AnikiHelper.Services.Remote.RemoteInput.VK_LEFT; break;
+                case "right": button = ControllerInput.DPadRight; arrow = global::AnikiHelper.Services.Remote.RemoteInput.VK_RIGHT; break;
+                case "ok": button = ControllerInput.A; break;
+                case "back": button = ControllerInput.B; break;
+                case "select": button = ControllerInput.Back; break;
+                case "menu": button = ControllerInput.Start; break;
+                case "x": button = ControllerInput.X; break;
+                case "y": button = ControllerInput.Y; break;
+                case "lb": button = ControllerInput.LeftShoulder; break;
+                case "rb": button = ControllerInput.RightShoulder; break;
+                default: return;
+            }
+
+            if (!IsPlayniteForegroundWindow())
+            {
+                // A game (or another app) has focus: plain keys.
+                ushort key = arrow;
+                if (button == ControllerInput.A)
+                {
+                    key = global::AnikiHelper.Services.Remote.RemoteInput.VK_RETURN;
+                }
+                else if (button == ControllerInput.B || button == ControllerInput.Back || button == ControllerInput.Start)
+                {
+                    key = global::AnikiHelper.Services.Remote.RemoteInput.VK_ESCAPE;
+                }
+
+                if (key != 0)
+                {
+                    global::AnikiHelper.Services.Remote.RemoteInput.Key(key, pressed);
+                }
+
+                return;
+            }
+
+            RaisePlayniteControllerInput(button, pressed);
+            if (arrow != 0)
+            {
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(arrow, pressed);
+            }
+
+            var args = CreateControllerArgs(button, pressed);
+            if (args != null)
+            {
+                OnControllerButtonStateChanged(args);
+            }
+        }
+
+        private static Type playniteControllerInputType;
+        private static bool playniteControllerInputLogged;
+
+        /// <summary>
+        /// Feeds Playnite the same input its controller code produces (Playnite.Input.
+        /// GameControllerInputEventArgs, which lives in Playnite's own assembly, so reflection).
+        /// </summary>
+        private void RaisePlayniteControllerInput(ControllerInput button, bool pressed)
+        {
+            try
+            {
+                if (playniteControllerInputType == null)
+                {
+                    playniteControllerInputType = AppDomain.CurrentDomain.GetAssemblies()
+                        .Select(a =>
+                        {
+                            try { return a.GetType("Playnite.Input.GameControllerInputEventArgs", false); }
+                            catch { return null; }
+                        })
+                        .FirstOrDefault(t => t != null);
+                }
+
+                var type = playniteControllerInputType;
+                if (type == null)
+                {
+                    return;
+                }
+
+                var source = Keyboard.PrimaryDevice?.ActiveSource;
+                if (source == null)
+                {
+                    var window = Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive) ?? Application.Current?.MainWindow;
+                    source = window != null ? PresentationSource.FromVisual(window) : null;
+                }
+
+                if (source == null)
+                {
+                    return;
+                }
+
+                foreach (var ctor in type.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                    .OrderByDescending(c => c.GetParameters().Length))
+                {
+                    var parameters = ctor.GetParameters();
+                    var values = new object[parameters.Length];
+                    var ok = true;
+                    for (var i = 0; i < parameters.Length && ok; i++)
+                    {
+                        var pt = parameters[i].ParameterType;
+                        var pn = (parameters[i].Name ?? string.Empty).ToLowerInvariant();
+                        if (typeof(KeyboardDevice).IsAssignableFrom(pt) || pt == typeof(InputDevice))
+                        {
+                            values[i] = Keyboard.PrimaryDevice;
+                        }
+                        else if (typeof(PresentationSource).IsAssignableFrom(pt))
+                        {
+                            values[i] = source;
+                        }
+                        else if (pt == typeof(int))
+                        {
+                            values[i] = Environment.TickCount;
+                        }
+                        else if (pt == typeof(Key))
+                        {
+                            values[i] = Key.None;
+                        }
+                        else if (pt.IsEnum && (pn.Contains("state") || pt.Name.IndexOf("State", StringComparison.Ordinal) >= 0))
+                        {
+                            values[i] = Enum.Parse(pt, pressed ? "Pressed" : "Released", true);
+                        }
+                        else if (pt.IsEnum)
+                        {
+                            values[i] = Enum.Parse(pt, button.ToString(), true);
+                        }
+                        else if (pt == typeof(bool))
+                        {
+                            values[i] = false;
+                        }
+                        else
+                        {
+                            ok = false;
+                        }
+                    }
+
+                    if (!ok)
+                    {
+                        continue;
+                    }
+
+                    var input = (InputEventArgs)ctor.Invoke(values);
+                    if (input.RoutedEvent == null)
+                    {
+                        input.RoutedEvent = pressed ? Keyboard.KeyDownEvent : Keyboard.KeyUpEvent;
+                    }
+
+                    if (!playniteControllerInputLogged)
+                    {
+                        playniteControllerInputLogged = true;
+                        logger?.Info("[AnikiHelper][Remote] Using Playnite controller input: " +
+                                     string.Join(", ", parameters.Select(p => p.ParameterType.Name + " " + p.Name)));
+                    }
+
+                    InputManager.Current.ProcessInput(input);
+                    return;
+                }
+
+                if (!playniteControllerInputLogged)
+                {
+                    playniteControllerInputLogged = true;
+                    logger?.Warn("[AnikiHelper][Remote] Playnite controller input has no usable constructor; the remote only sends keys to Playnite.");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!playniteControllerInputLogged)
+                {
+                    playniteControllerInputLogged = true;
+                    logger?.Warn(ex, "[AnikiHelper][Remote] Couldn't feed Playnite controller input.");
+                }
+            }
+        }
+
+        private static OnControllerButtonStateChangedArgs CreateControllerArgs(ControllerInput button, bool pressed)
+        {
+            try
+            {
+                var args = (OnControllerButtonStateChangedArgs)Activator.CreateInstance(typeof(OnControllerButtonStateChangedArgs), true);
+                SetMember(args, "Button", button);
+                SetMember(args, "State", pressed ? ControllerInputState.Pressed : ControllerInputState.Released);
+                return args;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void SetMember(object target, string name, object value)
+        {
+            var type = target.GetType();
+            var property = type.GetProperty(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            var setter = property?.GetSetMethod(true);
+            if (setter != null)
+            {
+                setter.Invoke(target, new[] { value });
+                return;
+            }
+
+            var field = type.GetField("<" + name + ">k__BackingField", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        ?? type.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            field?.SetValue(target, value);
         }
 
         private bool IsAnyPlayniteGameRunningOrLaunching()
@@ -21523,6 +21870,8 @@ namespace AnikiHelper
                     logger.Warn(ex, "[AnikiHelper] Failed to start in-game overlay service.");
                 }
 
+                StartRemoteServer();
+
                 try
                 {
                     if (isAnikiThemeActive)
@@ -23627,6 +23976,7 @@ namespace AnikiHelper
             UnhookApplicationAudioFocusEvents();
             global::AnikiHelper.AnikiLog.Debug(logger, "AnikiHelper shutdown: start");
             try { youTubeCastReceiver?.Dispose(); } catch { }
+            try { remoteServer?.Dispose(); } catch { }
 
             try
             {
