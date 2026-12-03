@@ -97,7 +97,7 @@ fun PressBox(
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             holdAction()
                         } else if (repeats) {
-                            delay(380)
+                            delay(450)
                             while (true) {
                                 press()
                                 delay(85)

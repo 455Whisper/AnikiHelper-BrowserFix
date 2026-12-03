@@ -10955,7 +10955,11 @@ namespace AnikiHelper
             RaisePlayniteControllerInput(button, pressed);
             if (arrow != 0)
             {
-                global::AnikiHelper.Services.Remote.RemoteInput.Key(arrow, pressed);
+                // Playnite mirrors a pad's D-pad as arrow keys right after the controller event and
+                // before the SDK event. Raise ours the same way, in order: a SendInput arrow arrived
+                // after the SDK event, so Aniki's "native first, fallback second" de-duplication
+                // sometimes let both through and the selection moved twice.
+                RaisePlayniteArrowKey(arrow, pressed);
             }
 
             var args = CreateControllerArgs(button, pressed);
@@ -11084,6 +11088,46 @@ namespace AnikiHelper
                     playniteControllerInputLogged = true;
                     logger?.Warn(ex, "[AnikiHelper][Remote] Couldn't feed Playnite controller input.");
                 }
+            }
+        }
+
+        private void RaisePlayniteArrowKey(ushort vk, bool pressed)
+        {
+            Key key;
+            switch (vk)
+            {
+                case global::AnikiHelper.Services.Remote.RemoteInput.VK_UP: key = Key.Up; break;
+                case global::AnikiHelper.Services.Remote.RemoteInput.VK_DOWN: key = Key.Down; break;
+                case global::AnikiHelper.Services.Remote.RemoteInput.VK_LEFT: key = Key.Left; break;
+                default: key = Key.Right; break;
+            }
+
+            try
+            {
+                var source = Keyboard.PrimaryDevice?.ActiveSource;
+                if (source == null)
+                {
+                    var window = Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive) ?? Application.Current?.MainWindow;
+                    source = window != null ? PresentationSource.FromVisual(window) : null;
+                }
+
+                if (source == null)
+                {
+                    global::AnikiHelper.Services.Remote.RemoteInput.Key(vk, pressed);
+                    return;
+                }
+
+                // Preview event; WPF's keyboard promotes it to KeyDown/KeyUp on the focused element.
+                var e = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
+                {
+                    RoutedEvent = pressed ? Keyboard.PreviewKeyDownEvent : Keyboard.PreviewKeyUpEvent
+                };
+                InputManager.Current.ProcessInput(e);
+            }
+            catch (Exception ex)
+            {
+                global::AnikiHelper.AnikiLog.Debug(logger, ex, "[AnikiHelper][Remote] Arrow key failed; using SendInput.");
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(vk, pressed);
             }
         }
 
