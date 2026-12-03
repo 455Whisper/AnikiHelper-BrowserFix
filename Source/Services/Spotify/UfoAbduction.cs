@@ -64,9 +64,12 @@ namespace AnikiHelper.Services.Spotify
             public bool WaterTint;                      // recolour as water (waterfall) instead of fire
             public double WaterHue = 211;
 
-            // Waterfall: the stream above the frame, drawn from the top of the screen as a scrolling tile.
-            public BitmapSource StreamTile;
-            public double StreamX, StreamWidth, StreamSpeed, StreamEndMs, StreamTailMs;   // px, px, px per ms, ms, ms
+            // Waterfall: the falling stream, drawn live from the top of the screen down into the pool
+            // (cartoon shapes, so there's no join between a top and a bottom half).
+            public bool HasStream;
+            public double StreamX, StreamSpeed, StreamGravity, StreamEndMs, StreamHalfWidth, StreamPoolY, StreamRepeat;
+            public List<double[]> StreamBreaks = new List<double[]>();
+            public Color[] StreamColors;   // rim, body, light, shine
             public double EntranceUnits, EntranceMs;   // the card flies in this far / this long
         }
 
@@ -95,15 +98,13 @@ namespace AnikiHelper.Services.Spotify
 
         private readonly Canvas layer;
         private readonly Image frameImage = new Image { IsHitTestVisible = false };
-        private readonly System.Windows.Shapes.Rectangle streamRect = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false };
-        private readonly ImageBrush streamBrush = new ImageBrush
+        private readonly Canvas streamCanvas = new Canvas { IsHitTestVisible = false };
+        private readonly System.Windows.Shapes.Path[] streamParts =
         {
-            TileMode = TileMode.Tile,
-            Stretch = Stretch.None,
-            ViewportUnits = BrushMappingMode.Absolute,
-            AlignmentX = AlignmentX.Left,
-            AlignmentY = AlignmentY.Top
+            new System.Windows.Shapes.Path(), new System.Windows.Shapes.Path(),
+            new System.Windows.Shapes.Path(), new System.Windows.Shapes.Path()
         };
+        private bool streamColoursDirty = true;
         private double streamLeadMs, streamGap;
         private readonly Image ufoImage = new Image { IsHitTestVisible = false };
         private readonly TranslateTransform ufoMove = new TranslateTransform();
@@ -281,14 +282,30 @@ namespace AnikiHelper.Services.Spotify
                     data.WaterTint = string.Equals((string)manifest["tint"], "water", StringComparison.OrdinalIgnoreCase);
                     data.WaterHue = (double?)manifest["waterHue"] ?? 211;
                     var stream = manifest["stream"] as JObject;
-                    if (stream != null)
+                    if (stream != null && stream["halfWidth"] != null)
                     {
-                        data.StreamTile = ReadImage(archive, (string)stream["tile"]);
+                        data.HasStream = true;
                         data.StreamX = (double?)stream["x"] ?? 0;
-                        data.StreamWidth = (double?)stream["width"] ?? 40;
                         data.StreamSpeed = (double?)stream["speed"] ?? 0.47;
+                        data.StreamGravity = (double?)stream["gravity"] ?? 0;
                         data.StreamEndMs = (double?)stream["endMs"] ?? 0;
-                        data.StreamTailMs = (double?)stream["tailMs"] ?? 0;
+                        data.StreamHalfWidth = (double?)stream["halfWidth"] ?? 12;
+                        data.StreamPoolY = (double?)stream["poolY"] ?? 0;
+                        data.StreamRepeat = (double?)stream["repeat"] ?? 480;
+                        var breaks = stream["breaks"] as JArray;
+                        if (breaks != null)
+                        {
+                            foreach (var b in breaks)
+                            {
+                                data.StreamBreaks.Add(new[] { (double)b[0], (double)b[1] });
+                            }
+                        }
+
+                        var cols = stream["colors"] as JArray;
+                        if (cols != null && cols.Count >= 4)
+                        {
+                            data.StreamColors = cols.Select(k => Color.FromRgb((byte)(int)k[0], (byte)(int)k[1], (byte)(int)k[2])).ToArray();
+                        }
                     }
                     var entrance = manifest["entrance"] as JObject;
                     if (entrance != null)
@@ -428,7 +445,7 @@ namespace AnikiHelper.Services.Spotify
             // reaches the top of the animation.
             streamLeadMs = 0;
             streamGap = 0;
-            if (data.StreamTile != null && data.StreamSpeed > 0 && unitsToScreen != 0)
+            if (data.HasStream && data.StreamSpeed > 0 && unitsToScreen != 0)
             {
                 streamGap = Math.Max(0, originY / Math.Abs(unitsToScreen));
                 streamLeadMs = streamGap / data.StreamSpeed;
@@ -438,11 +455,18 @@ namespace AnikiHelper.Services.Spotify
             layer.Children.Clear();
             layer.Width = data.Width;
             layer.Height = data.Height;
-            if (data.StreamTile != null)
+            if (data.HasStream)
             {
-                streamRect.Visibility = Visibility.Collapsed;
-                streamRect.Fill = streamBrush;
-                layer.Children.Add(streamRect);
+                streamCanvas.Children.Clear();
+                foreach (var part in streamParts)
+                {
+                    part.Data = null;
+                    streamCanvas.Children.Add(part);
+                }
+
+                streamColoursDirty = true;
+                streamCanvas.Visibility = Visibility.Collapsed;
+                layer.Children.Add(streamCanvas);
             }
 
             layer.Children.Add(frameImage);
@@ -480,7 +504,12 @@ namespace AnikiHelper.Services.Spotify
             frameImage.Source = null;
             beamImage.Source = null;
             ufoImage.Source = null;
-            streamBrush.ImageSource = null;
+            foreach (var part in streamParts)
+            {
+                part.Data = null;
+            }
+
+            streamCanvas.Children.Clear();
             layer.Children.Clear();
             tinted.Clear();
             greenUfo.Clear();
@@ -503,7 +532,7 @@ namespace AnikiHelper.Services.Spotify
                 return;
             }
 
-            if (data.StreamTile != null)
+            if (data.HasStream)
             {
                 ShowStream(t);
                 t -= streamLeadMs;
@@ -543,89 +572,164 @@ namespace AnikiHelper.Services.Spotify
         }
 
         /// <summary>The waterfall's stream from the top of the screen down to the top of the animation.</summary>
-        private void ShowStream(double t)
+        /// <summary>Same width / wobble pattern as the frames' water: (half width, centre offset) at q.</summary>
+        private void StreamProfile(double q, out double hwFactor, out double off)
         {
-            var speed = data.StreamSpeed;
-            // The very end of the water (its tip) leaves the top of the screen when the pour ends; the
-            // last StreamTailMs of water tapers to it in a curve, exactly like the frames draw it.
-            var tip = -streamGap + speed * (t - data.StreamEndMs);
-            var taper = Math.Max(1, speed * data.StreamTailMs);
-            var top = Math.Max(-streamGap, tip);
-            var bottom = Math.Min(0, -streamGap + speed * t);                   // the head falls; then it joins the frames
-            if (streamGap <= 0 || bottom - top < 1)
+            var rep = data.StreamRepeat;
+            q = ((q % rep) + rep) % rep;
+            var k = 2 * Math.PI / rep;
+            double m = 1;
+            var w = 1 + 0.10 * Math.Sin(q * k * 7 + 1.3) + 0.06 * Math.Sin(q * k * 13);
+            foreach (var br in data.StreamBreaks)
             {
-                streamRect.Visibility = Visibility.Collapsed;
+                var dd = Math.Abs((((q - br[0] + rep / 2) % rep) + rep) % rep - rep / 2) - br[1] / 2;
+                var thin = Math.Exp(-Math.Max(dd, 0) / 12.0);
+                m *= 1 - 0.35 * thin;
+                w *= 1 - 0.3 * thin;
+            }
+
+            hwFactor = w * (0.55 + 0.45 * m);
+            off = 1.6 * Math.Sin(q * k * 3) + 0.8 * Math.Sin(q * k * 8 + 2);
+        }
+
+        /// <summary>Where the water that crossed the top of the animation at frame time te is now (frame time tf).</summary>
+        private double StreamY(double tf, double te)
+        {
+            var dt = tf - te;
+            return dt <= 0 ? data.StreamSpeed * dt : data.StreamSpeed * dt + 0.5 * data.StreamGravity * dt * dt;
+        }
+
+        private void UpdateStreamColours()
+        {
+            if (!streamColoursDirty || data.StreamColors == null)
+            {
                 return;
             }
 
-            var tile = data.WaterTint ? WaterColour(data.StreamTile) : data.StreamTile;
-            if (!ReferenceEquals(streamBrush.ImageSource, tile))
+            streamColoursDirty = false;
+            for (var i = 0; i < streamParts.Length && i < data.StreamColors.Length; i++)
             {
-                streamBrush.ImageSource = tile;
+                var brush = new SolidColorBrush(data.WaterTint ? WaterTintColour(data.StreamColors[i]) : data.StreamColors[i]);
+                brush.Freeze();
+                streamParts[i].Fill = brush;
+            }
+        }
+
+        /// <summary>
+        /// The falling stream, drawn live: from the top of the screen into the pool, with a rounded head
+        /// while it falls and a fully rounded end once the pour stops.
+        /// </summary>
+        private void ShowStream(double tRaw)
+        {
+            var tf = tRaw - streamLeadMs;                      // frame time
+            var v0 = data.StreamSpeed;
+            var g = data.StreamGravity;
+            var yTop = Math.Max(-streamGap, StreamY(tf, data.StreamEndMs));
+            var yBot = Math.Min(data.StreamPoolY, StreamY(tf, 0));
+            if (streamGap <= 0 || yBot - yTop < 1)
+            {
+                streamCanvas.Visibility = Visibility.Collapsed;
+                return;
             }
 
-            double tw = data.StreamTile.PixelWidth, th = data.StreamTile.PixelHeight;
-            // Texture moves down with the water, lined up so the pattern arriving at the top of the
-            // animation matches the water drawn in the frames.
-            var phase = ((speed * t - top - streamGap) % th + th) % th - th;
-            streamBrush.Viewport = new Rect(0, phase, tw, th);
-            var w = data.StreamWidth;
-            var h = bottom - top;
-            streamRect.Width = w;
-            streamRect.Height = h;
-            streamRect.RadiusX = streamRect.RadiusY = 0;
-
-            // Outline: tapered, curved tail at the top; a rounded head at the bottom while it's still falling.
-            var joined = bottom >= -0.5;
-            var headR = w * 0.35;
-            var full = w / 2;
-            var narrow = w * 0.4;
-            Func<double, double> half = yl =>
-            {
-                var y = top + yl;
-                var f = 1.0;
-                if (y - tip < taper)
-                {
-                    f = Math.Pow(Math.Max(0, (y - tip) / taper), 0.35);
-                }
-
-                var hw = f >= 0.999 ? full : narrow * f;
-                if (!joined && yl > h - headR)
-                {
-                    var u = (yl - (h - headR)) / headR;
-                    hw = Math.Min(hw, full * Math.Sqrt(Math.Max(0, 1 - u * u)));
-                }
-
-                return hw;
-            };
-
-            // sample the outline: densely through the tapered tail and the head, sparsely elsewhere
+            UpdateStreamColours();
+            var hw0 = data.StreamHalfWidth;
+            var cap = hw0 * 1.5;                               // length of the rounded ends
             var ys = new List<double>();
-            for (var i = 0; i <= 12; i++) ys.Add(h * i / 12);
-            var t0 = tip - top;
-            for (var i = 0; i <= 24; i++) ys.Add(t0 + taper * Math.Pow(i / 24.0, 2.2));
-            for (var i = 0; i <= 10; i++) ys.Add(h - headR + headR * i / 10.0);
-            var rows = ys.Where(v => v >= 0 && v <= h).Distinct().OrderBy(v => v).ToList();
+            for (var y = yTop; y < yBot; y += 3)
+            {
+                ys.Add(y);
+            }
+
+            for (var i = 0; i <= 16; i++)
+            {
+                var u = Math.Pow(i / 16.0, 2);
+                ys.Add(yTop + cap * 1.2 * u);
+                ys.Add(yBot - cap * 1.2 * u);
+            }
+
+            ys.Add(yBot);
+            var rows = ys.Where(y => y >= yTop && y <= yBot).Distinct().OrderBy(y => y).ToList();
+            var n = rows.Count;
+            var hw = new double[n];
+            var xc = new double[n];
+            for (var i = 0; i < n; i++)
+            {
+                var y = rows[i];
+                double te, q, vloc, slow;
+                if (y <= 0)
+                {
+                    te = tf - y / v0;                          // (y is negative) it crosses the top later
+                    vloc = v0;
+                    slow = 1;
+                }
+                else
+                {
+                    vloc = Math.Sqrt(v0 * v0 + 2 * g * y);
+                    te = tf - (vloc - v0) / Math.Max(1e-9, g);
+                    slow = Math.Pow(v0 / vloc, 0.3);
+                }
+
+                q = -v0 * te;
+                double f, off;
+                StreamProfile(q, out f, out off);
+                // rounded ends: elliptical caps at the head and at the end of the pour
+                var sHead = Math.Max(0, te) * vloc;
+                var sTail = Math.Max(0, data.StreamEndMs - te) * vloc;
+                var capF = Math.Min(Cap(sHead / cap), Cap(sTail / cap));
+                hw[i] = hw0 * f * slow * capF;
+                xc[i] = data.StreamX + off;
+            }
+
+            streamParts[0].Data = Band(rows, xc, hw, 0, 1, 0);                    // outline
+            streamParts[1].Data = Band(rows, xc, hw, 0, 1, -2.3);                 // body
+            streamParts[2].Data = Band(rows, xc, hw, -0.15, 0.5, 0);              // lighter core
+            streamParts[3].Data = Band(rows, xc, hw, -0.5, 0.11, 0.6, 4);         // highlight
+            streamCanvas.Visibility = Visibility.Visible;
+        }
+
+        private static double Cap(double s)
+        {
+            if (s >= 1)
+            {
+                return 1;
+            }
+
+            var u = 1 - Math.Max(0, s);
+            return Math.Sqrt(Math.Max(0, 1 - u * u));
+        }
+
+        /// <summary>A vertical band: centred at xc + shift*hw, half width scale*hw + add (fades out under minHw).</summary>
+        private static Geometry Band(List<double> rows, double[] xc, double[] hw, double shift, double scale, double add, double minHw = 0)
+        {
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
-                ctx.BeginFigure(new Point(w / 2 - half(rows[0]), rows[0]), true, true);
-                for (var i = 1; i < rows.Count; i++)
+                var n = rows.Count;
+                Func<int, double> half = i =>
                 {
-                    ctx.LineTo(new Point(w / 2 - half(rows[i]), rows[i]), true, false);
+                    var h = Math.Max(0, hw[i] * scale + add);
+                    if (minHw > 0)
+                    {
+                        h *= Math.Max(0, Math.Min(1, (hw[i] - minHw) / 2));
+                    }
+
+                    return Math.Min(h, Math.Max(0, hw[i]));
+                };
+                ctx.BeginFigure(new Point(xc[0] + shift * hw[0] - half(0), rows[0]), true, true);
+                for (var i = 1; i < n; i++)
+                {
+                    ctx.LineTo(new Point(xc[i] + shift * hw[i] - half(i), rows[i]), true, false);
                 }
 
-                for (var i = rows.Count - 1; i >= 0; i--)
+                for (var i = n - 1; i >= 0; i--)
                 {
-                    ctx.LineTo(new Point(w / 2 + half(rows[i]), rows[i]), true, false);
+                    ctx.LineTo(new Point(xc[i] + shift * hw[i] + half(i), rows[i]), true, false);
                 }
             }
 
             geo.Freeze();
-            streamRect.Clip = geo;
-            Canvas.SetLeft(streamRect, data.StreamX - w / 2);
-            Canvas.SetTop(streamRect, top);
-            streamRect.Visibility = Visibility.Visible;
+            return geo;
         }
 
         private void ShowFly(double t)
@@ -736,6 +840,7 @@ namespace AnikiHelper.Services.Spotify
             beamColor = accent;
             tinted.Clear();
             flameTinted.Clear();
+            streamColoursDirty = true;
 
             var wasGreen = ufoGreen;
             ufoGreen = false;
@@ -931,6 +1036,42 @@ namespace AnikiHelper.Services.Spotify
         /// The waterfall in the card's colour: its own blue for blue cards, the card's hue (keeping the
         /// water's light / dark bands) for other colours, silvery white for black / white / grey covers.
         /// </summary>
+        /// <summary>One colour through the same mapping WaterColour applies to the frames' palettes.</summary>
+        private Color WaterTintColour(Color c)
+        {
+            bool white = !beamColor.HasValue;
+            double th = 0, ts = 0, tv = 0;
+            if (!white)
+            {
+                var a = beamColor.Value;
+                ToHsv(a.R / 255.0, a.G / 255.0, a.B / 255.0, out th, out ts, out tv);
+                white = ts < 0.15;
+                if (!white && ts > 0.3 && th >= 190 && th <= 235)
+                {
+                    return c;
+                }
+            }
+
+            double h, sat, v, r, g, b;
+            ToHsv(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out sat, out v);
+            if (white)
+            {
+                FromHsv(215, sat * 0.1, Math.Min(1, 0.5 + 0.5 * v * (1.15 - 0.5 * sat)), out r, out g, out b);
+            }
+            else
+            {
+                var hue = (th + (h - data.WaterHue) * 0.6) % 360;
+                if (hue < 0)
+                {
+                    hue += 360;
+                }
+
+                FromHsv(hue, Math.Min(1, sat * Math.Max(0.6, Math.Min(1, ts / 0.85))), v, out r, out g, out b);
+            }
+
+            return Color.FromRgb((byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+        }
+
         private BitmapSource WaterColour(BitmapSource source)
         {
             if (source == null || source.Format != PixelFormats.Indexed8 || source.Palette == null)
