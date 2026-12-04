@@ -482,14 +482,8 @@ namespace AnikiHelper.Services.InGameOverlay
                     return;
                 }
 
-                if (mouseActive && string.Equals(
-                    settings?.InGameOverlayGamepadMouseShortcut,
-                    "Disabled",
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    onGamepadMouseToggle?.Invoke();
-                    mouseActive = false;
-                }
+                // (The controller mouse can now be turned on from the overlay, so a "Disabled"
+                // shortcut no longer switches it straight back off.)
 
                 if (!browserActive && !mouseActive)
                 {

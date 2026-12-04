@@ -10535,6 +10535,13 @@ namespace AnikiHelper
         {
             try
             {
+                // Controller mouse on the desktop / in another app: the pad belongs to that, so
+                // Playnite in the background must not react to it.
+                if (inGameOverlayService?.IsControllerMouseActive == true && !IsPlayniteForegroundWindow())
+                {
+                    return true;
+                }
+
                 // GameQuietMode is entered as soon as Playnite reports a game started and
                 // remains active until the post-game resume delay. The database check also
                 // covers launch transitions and edge cases where quiet mode has not settled yet.
@@ -29138,6 +29145,24 @@ namespace AnikiHelper
 
         public override IEnumerable<MainMenuItem> GetMainMenuItems(GetMainMenuItemsArgs args)
         {
+            // Fullscreen: the desktop helpers (also in the in-game overlay).
+            if (PlayniteApi?.ApplicationInfo?.Mode == ApplicationMode.Fullscreen)
+            {
+                yield return new MainMenuItem
+                {
+                    MenuSection = "@Aniki Helper",
+                    Description = "Show desktop (controller mouse)",
+                    Action = (_) => inGameOverlayService?.ShowDesktopFromOverlay()
+                };
+
+                yield return new MainMenuItem
+                {
+                    MenuSection = "@Aniki Helper",
+                    Description = "Controller mouse on / off",
+                    Action = (_) => inGameOverlayService?.ToggleControllerMouseFromOverlay()
+                };
+            }
+
             // The Video Center Library is a mouse/keyboard administration window. Never expose
             // it in Fullscreen, otherwise a controller user could open a non-controller UI.
             if (PlayniteApi?.ApplicationInfo?.Mode != ApplicationMode.Desktop)

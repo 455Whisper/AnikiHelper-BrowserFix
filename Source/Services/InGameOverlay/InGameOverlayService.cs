@@ -111,6 +111,70 @@ namespace AnikiHelper.Services.InGameOverlay
             logger = LogManager.GetLogger();
             playniteAchievementsReader = new PlayniteAchievementsReader(playniteApi, logger);
             gamepadMouseService = new GamepadMouseService(logger);
+            WireGamepadMouse(gamepadMouseService);
+        }
+
+        private void WireGamepadMouse(GamepadMouseService service)
+        {
+            if (service != null)
+            {
+                service.OpenKeyboard = OpenVirtualKeyboardDirect;
+                // View: off. With no game running that means "back to Playnite" too.
+                service.ExitRequested = () =>
+                {
+                    service.Deactivate(showToast: true);
+                    if (currentGame == null)
+                    {
+                        ReturnToPlaynite();
+                    }
+                };
+            }
+        }
+
+        public bool IsControllerMouseActive
+        {
+            get { return gamepadMouseService?.IsActive == true; }
+        }
+
+        /// <summary>Overlay button: controller mouse on / off (browser-style controls).</summary>
+        public void ToggleControllerMouseFromOverlay()
+        {
+            HideOverlayImmediate();
+            ToggleGamepadMouseMode();
+        }
+
+        /// <summary>Overlay button: close the overlay, show the Windows desktop and turn the controller mouse on.</summary>
+        public void ShowDesktopFromOverlay()
+        {
+            HideOverlayImmediate();
+            var dispatcher = Application.Current?.Dispatcher;
+            dispatcher?.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    await Task.Delay(180);
+                    var shellType = Type.GetTypeFromProgID("Shell.Application");
+                    if (shellType != null)
+                    {
+                        var shell = Activator.CreateInstance(shellType);
+                        shellType.InvokeMember("MinimizeAll", System.Reflection.BindingFlags.InvokeMethod, null, shell, null);
+                        try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); } catch { }
+                    }
+
+                    if (gamepadMouseService == null)
+                    {
+                        gamepadMouseService = new GamepadMouseService(logger);
+                        WireGamepadMouse(gamepadMouseService);
+                    }
+
+                    gamepadMouseService.Activate(showToast: true);
+                    logger?.Info("[AnikiHelper][Overlay] Showing the desktop with the controller mouse on.");
+                }
+                catch (Exception ex)
+                {
+                    logger?.Warn(ex, "[AnikiHelper][Overlay] Show desktop failed.");
+                }
+            }));
         }
 
         public bool IsGameRunning
@@ -695,6 +759,7 @@ namespace AnikiHelper.Services.InGameOverlay
                 if (gamepadMouseService == null)
                 {
                     gamepadMouseService = new GamepadMouseService(logger);
+                    WireGamepadMouse(gamepadMouseService);
                 }
 
                 gamepadMouseService.Toggle();
@@ -4550,6 +4615,9 @@ namespace AnikiHelper.Services.InGameOverlay
         public void ReturnToPlaynite()
         {
             OverlayDebugLog("[Overlay][ReturnToPlaynite] START");
+
+            // Back in Playnite, the controller drives Playnite again.
+            gamepadMouseService?.Deactivate(showToast: false);
 
             var keepGameSuspended = IsGameProcessSuspended();
 

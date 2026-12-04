@@ -46,6 +46,26 @@ namespace AnikiHelper.Services.InGameOverlay
             this.logger = logger;
         }
 
+        /// <summary>Y: open Aniki's virtual keyboard (UI thread).</summary>
+        public Action OpenKeyboard;
+
+        /// <summary>View pressed (UI thread). When unset, View just turns the mode off.</summary>
+        public Action ExitRequested;
+
+        /// <summary>Raised (UI thread) whenever the mode turns on or off.</summary>
+        public Action<bool> ActiveChanged;
+
+        /// <summary>Turns the mode on (if it isn't already). Used by the overlay's buttons.</summary>
+        public void Activate(bool showToast)
+        {
+            if (IsActive)
+            {
+                return;
+            }
+
+            Toggle(showToast);
+        }
+
         public bool IsActive
         {
             get
@@ -58,6 +78,11 @@ namespace AnikiHelper.Services.InGameOverlay
         }
 
         public void Toggle()
+        {
+            Toggle(true);
+        }
+
+        public void Toggle(bool showToast)
         {
             bool enabled;
 
@@ -79,19 +104,46 @@ namespace AnikiHelper.Services.InGameOverlay
                 }
             }
 
-            DebugLog($"[AnikiHelper][GamepadMouse] Mode {(enabled ? "enabled" : "disabled")}.");
+            logger?.Info($"[AnikiHelper][GamepadMouse] Controller mouse {(enabled ? "on" : "off")}.");
             if (enabled)
             {
-                ShowToast("LOCGamepadMouseEnabledToast", "Gamepad Mouse enabled");
+                StartPadThread();
+            }
+
+            RaiseActiveChanged(enabled);
+            if (!showToast)
+            {
+                return;
+            }
+
+            if (enabled)
+            {
+                ShowToast("LOCControllerMouseOnToast", "Controller mouse on · View to turn off");
             }
             else
             {
-                ShowToast("LOCGamepadMouseDisabledToast", "Gamepad Mouse disabled");
+                ShowToast("LOCControllerMouseOffToast", "Controller mouse off");
             }
+        }
+
+        private void RaiseActiveChanged(bool enabled)
+        {
+            var handler = ActiveChanged;
+            if (handler == null)
+            {
+                return;
+            }
+
+            try { Application.Current?.Dispatcher?.BeginInvoke(new Action(() => handler(enabled))); } catch { }
         }
 
         public void ProcessInput(GamepadMouseInputState state)
         {
+            if (xinputDriving)
+            {
+                return; // the XInput reader below has it (browser-style controls)
+            }
+
             lock (stateLock)
             {
                 if (!isActive)
@@ -186,11 +238,12 @@ namespace AnikiHelper.Services.InGameOverlay
 
             if (wasActive)
             {
-                DebugLog("[AnikiHelper][GamepadMouse] Mode disabled.");
+                logger?.Info("[AnikiHelper][GamepadMouse] Controller mouse off.");
+                RaiseActiveChanged(false);
 
                 if (showToast)
                 {
-                    ShowToast("LOCGamepadMouseDisabledToast", "Gamepad Mouse disabled");
+                    ShowToast("LOCControllerMouseOffToast", "Controller mouse off");
                 }
             }
         }
@@ -198,6 +251,7 @@ namespace AnikiHelper.Services.InGameOverlay
         private void DeactivateCore()
         {
             ReleaseMouseButtons();
+            padRunning = false;
             isActive = false;
             ignoreClickButtonsUntilReleased = false;
             wheelAccumulator = 0;
@@ -439,6 +493,434 @@ namespace AnikiHelper.Services.InGameOverlay
             }
         }
 
+        // ======================= XInput reader (browser-style controls) =======================
+        //
+        // Same controls as Aniki's web browser: left stick moves the pointer, right stick
+        // scrolls (smoothly, up/down and sideways), A = left click (hold to drag),
+        // X = right click, Y = keyboard, LB / RB = back / forward, Start = Enter,
+        // B = Escape, D-pad = arrow keys, View = turn the controller mouse off.
+        // Reads the Xbox controller straight from XInput so it works on the desktop with
+        // Playnite minimized. Pauses whenever a Playnite / Aniki window (overlay, keyboard,
+        // browser) is in front, so the controller drives those as usual.
+
+        private const double CursorFramesPerSecond = 60.0;
+        private const double BrowserMaximumCursorPixelsPerFrame = 22.0;
+        private const int BrowserAxisDeadZone = 6500;
+        private const double ScrollMaximumUnitsPerFrame = 80.0;
+        private const ushort PadUp = 0x0001, PadDown = 0x0002, PadLeft = 0x0004, PadRight = 0x0008;
+        private const ushort PadStart = 0x0010, PadBack = 0x0020, PadLb = 0x0100, PadRb = 0x0200;
+        private const ushort PadA = 0x1000, PadB = 0x2000, PadX = 0x4000, PadY = 0x8000;
+        private const ushort PadActionMask = PadUp | PadDown | PadLeft | PadRight | PadStart | PadBack | PadLb | PadRb | PadA | PadB | PadX | PadY;
+
+        private volatile bool padRunning;
+        private volatile bool xinputDriving;
+        private Thread padThread;
+
+        private void StartPadThread()
+        {
+            lock (stateLock)
+            {
+                if (padRunning && padThread != null && padThread.IsAlive)
+                {
+                    return;
+                }
+
+                padRunning = true;
+                padThread = new Thread(PadLoop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "AnikiControllerMouse" };
+                padThread.Start();
+            }
+        }
+
+        private static double PadAxis(short value)
+        {
+            var absolute = Math.Abs((int)value);
+            if (absolute <= BrowserAxisDeadZone)
+            {
+                return 0;
+            }
+
+            var normalized = Math.Min(1.0, (absolute - BrowserAxisDeadZone) / (32767.0 - BrowserAxisDeadZone));
+            return value < 0 ? -normalized : normalized;
+        }
+
+        private static double PadCursorSpeed(double normalized)
+        {
+            if (normalized == 0)
+            {
+                return 0;
+            }
+
+            var perFrame = 1.0 + ((BrowserMaximumCursorPixelsPerFrame - 1.0) * Math.Pow(Math.Abs(normalized), 1.7));
+            return (normalized < 0 ? -perFrame : perFrame) * CursorFramesPerSecond;
+        }
+
+        private static bool PlayniteInFront()
+        {
+            try
+            {
+                var window = GetForegroundWindow();
+                if (window == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                uint processId;
+                GetWindowThreadProcessId(window, out processId);
+                return processId == (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void PadLoop()
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var last = clock.Elapsed.TotalSeconds;
+            double remX = 0, remY = 0, scrollV = 0, scrollH = 0, remV = 0, remH = 0;
+            ushort previous = 0;
+            var waitForRelease = true;
+            var padIndex = -1;
+            var nextScan = 0.0;
+            var nextFrontCheck = 0.0;
+            var paused = false;
+            var heldKeys = new System.Collections.Generic.List<ushort>();
+            var timerRaised = false;
+
+            Action releaseAll = () =>
+            {
+                lock (stateLock)
+                {
+                    ReleaseMouseButtons();
+                }
+
+                foreach (var vk in heldKeys)
+                {
+                    global::AnikiHelper.Services.Remote.RemoteInput.Key(vk, false);
+                }
+
+                heldKeys.Clear();
+                scrollV = scrollH = remV = remH = 0;
+            };
+
+            try
+            {
+                MoverTimeBeginPeriod(1);
+                timerRaised = true;
+
+                while (padRunning)
+                {
+                    var now = clock.Elapsed.TotalSeconds;
+                    var dt = Math.Min(0.05, Math.Max(0, now - last));
+                    last = now;
+
+                    XINPUT_STATE state = default(XINPUT_STATE);
+                    var ok = false;
+                    try
+                    {
+                        if (padIndex >= 0)
+                        {
+                            ok = XInputGetStateEx((uint)padIndex, out state) == 0;
+                        }
+
+                        if (!ok && now >= nextScan)
+                        {
+                            nextScan = now + 1.0;
+                            padIndex = -1;
+                            for (uint i = 0; i < 4 && !ok; i++)
+                            {
+                                if (XInputGetStateEx(i, out state) == 0)
+                                {
+                                    padIndex = (int)i;
+                                    ok = true;
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                    {
+                        logger?.Warn(ex, "[AnikiHelper][GamepadMouse] XInput isn't available; using the old controller-mouse input.");
+                        xinputDriving = false;
+                        return;
+                    }
+
+                    xinputDriving = ok;
+                    if (!ok)
+                    {
+                        Thread.Sleep(50);
+                        continue;
+                    }
+
+                    if (now >= nextFrontCheck)
+                    {
+                        nextFrontCheck = now + 0.1;
+                        var shouldPause = PlayniteInFront();
+                        if (shouldPause && !paused)
+                        {
+                            releaseAll();
+                        }
+
+                        if (paused && !shouldPause)
+                        {
+                            waitForRelease = true; // the press that closed the overlay mustn't click
+                        }
+
+                        paused = shouldPause;
+                    }
+
+                    var buttons = state.Gamepad.wButtons;
+                    if (paused)
+                    {
+                        previous = buttons;
+                        Thread.Sleep(16);
+                        continue;
+                    }
+
+                    if (waitForRelease)
+                    {
+                        if ((buttons & PadActionMask) == 0)
+                        {
+                            waitForRelease = false;
+                        }
+
+                        previous = buttons;
+                    }
+                    else
+                    {
+                        HandleButtons(previous, buttons, heldKeys);
+                        previous = buttons;
+                        if (!padRunning)
+                        {
+                            break;
+                        }
+                    }
+
+                    // Left stick: pointer (sub-pixel, time based, like the browser).
+                    var sx = PadAxis(state.Gamepad.sThumbLX);
+                    var sy = -PadAxis(state.Gamepad.sThumbLY); // XInput up is positive; screen up is negative
+                    if (sx != 0 || sy != 0)
+                    {
+                        remX += PadCursorSpeed(sx) * dt;
+                        remY += PadCursorSpeed(sy) * dt;
+                        var moveX = (int)Math.Truncate(remX);
+                        var moveY = (int)Math.Truncate(remY);
+                        if (moveX != 0 || moveY != 0)
+                        {
+                            remX -= moveX;
+                            remY -= moveY;
+                            MovePointerBy(moveX, moveY);
+                        }
+                    }
+                    else
+                    {
+                        remX = remY = 0;
+                    }
+
+                    // Right stick: smooth scrolling with easing and a short glide.
+                    var frames = dt * CursorFramesPerSecond;
+                    scrollV = Ease(scrollV, ScrollTarget(PadAxis(state.Gamepad.sThumbRY)), frames);
+                    scrollH = Ease(scrollH, ScrollTarget(PadAxis(state.Gamepad.sThumbRX)), frames);
+                    remV += scrollV * frames;
+                    remH += scrollH * frames;
+                    var wheelV = (int)Math.Truncate(remV);
+                    var wheelH = (int)Math.Truncate(remH);
+                    lock (stateLock)
+                    {
+                        if (wheelV != 0)
+                        {
+                            remV -= wheelV;
+                            SendMouseInput(0, 0, wheelV, MouseEventWheel);
+                        }
+
+                        if (wheelH != 0)
+                        {
+                            remH -= wheelH;
+                            SendMouseInput(0, 0, wheelH, MouseEventHorizontalWheel);
+                        }
+                    }
+
+                    Thread.Sleep(4);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn(ex, "[AnikiHelper][GamepadMouse] Controller mouse stopped.");
+            }
+            finally
+            {
+                releaseAll();
+                xinputDriving = false;
+                if (timerRaised)
+                {
+                    MoverTimeEndPeriod(1);
+                }
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PadPoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out PadPoint point);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+
+        /// <summary>Absolute move (like the browser), so Windows' pointer acceleration doesn't change the feel.</summary>
+        private void MovePointerBy(int dx, int dy)
+        {
+            PadPoint point;
+            if (!GetCursorPos(out point))
+            {
+                return;
+            }
+
+            var vx = GetSystemMetrics(76);
+            var vy = GetSystemMetrics(77);
+            var vw = Math.Max(2, GetSystemMetrics(78));
+            var vh = Math.Max(2, GetSystemMetrics(79));
+            var x = Math.Max(vx, Math.Min(vx + vw - 1, point.X + dx));
+            var y = Math.Max(vy, Math.Min(vy + vh - 1, point.Y + dy));
+            lock (stateLock)
+            {
+                SendMouseInput(
+                    (int)Math.Round((x - vx) * 65535.0 / (vw - 1)),
+                    (int)Math.Round((y - vy) * 65535.0 / (vh - 1)),
+                    0,
+                    MouseEventMove | 0x8000u | 0x4000u); // ABSOLUTE | VIRTUALDESK
+            }
+        }
+
+        private static double ScrollTarget(double axis)
+        {
+            return axis == 0 ? 0 : Math.Sign(axis) * Math.Pow(Math.Abs(axis), 1.6) * ScrollMaximumUnitsPerFrame;
+        }
+
+        private static double Ease(double current, double target, double frames)
+        {
+            var perFrame = target == 0 ? 0.12 : 0.2;
+            var k = 1 - Math.Pow(1 - perFrame, Math.Max(0, frames));
+            var next = current + ((target - current) * k);
+            return target == 0 && Math.Abs(next) < 0.4 ? 0 : next;
+        }
+
+        private void HandleButtons(ushort previous, ushort buttons, System.Collections.Generic.List<ushort> heldKeys)
+        {
+            Func<ushort, bool> pressed = mask => (buttons & mask) != 0 && (previous & mask) == 0;
+            Func<ushort, bool> released = mask => (buttons & mask) == 0 && (previous & mask) != 0;
+
+            lock (stateLock)
+            {
+                if (pressed(PadA)) { SendMouseInput(0, 0, 0, MouseEventLeftDown); leftButtonDown = true; }
+                if (released(PadA) && leftButtonDown) { SendMouseInput(0, 0, 0, MouseEventLeftUp); leftButtonDown = false; }
+                if (pressed(PadX)) { SendMouseInput(0, 0, 0, MouseEventRightDown); rightButtonDown = true; }
+                if (released(PadX) && rightButtonDown) { SendMouseInput(0, 0, 0, MouseEventRightUp); rightButtonDown = false; }
+            }
+
+            // Keys that are held as long as the button is (so Windows repeats them).
+            KeyFollow(PadB, global::AnikiHelper.Services.Remote.RemoteInput.VK_ESCAPE, pressed, released, heldKeys);
+            KeyFollow(PadStart, global::AnikiHelper.Services.Remote.RemoteInput.VK_RETURN, pressed, released, heldKeys);
+            KeyFollow(PadUp, global::AnikiHelper.Services.Remote.RemoteInput.VK_UP, pressed, released, heldKeys);
+            KeyFollow(PadDown, global::AnikiHelper.Services.Remote.RemoteInput.VK_DOWN, pressed, released, heldKeys);
+            KeyFollow(PadLeft, global::AnikiHelper.Services.Remote.RemoteInput.VK_LEFT, pressed, released, heldKeys);
+            KeyFollow(PadRight, global::AnikiHelper.Services.Remote.RemoteInput.VK_RIGHT, pressed, released, heldKeys);
+
+            // LB / RB: back / forward (Alt+Left / Alt+Right), like the browser.
+            if (pressed(PadLb) || pressed(PadRb))
+            {
+                const ushort alt = 0x12;
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(alt, true);
+                global::AnikiHelper.Services.Remote.RemoteInput.Tap(pressed(PadLb)
+                    ? global::AnikiHelper.Services.Remote.RemoteInput.VK_LEFT
+                    : global::AnikiHelper.Services.Remote.RemoteInput.VK_RIGHT);
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(alt, false);
+            }
+
+            if (pressed(PadY))
+            {
+                var open = OpenKeyboard;
+                if (open != null)
+                {
+                    try { Application.Current?.Dispatcher?.BeginInvoke(open); } catch { }
+                }
+            }
+
+            if (pressed(PadBack))
+            {
+                padRunning = false;
+                var exit = ExitRequested;
+                try
+                {
+                    Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
+                    {
+                        if (exit != null) exit();
+                        else Deactivate(showToast: true);
+                    }));
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static void KeyFollow(
+            ushort mask,
+            ushort vk,
+            Func<ushort, bool> pressed,
+            Func<ushort, bool> released,
+            System.Collections.Generic.List<ushort> heldKeys)
+        {
+            if (pressed(mask))
+            {
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(vk, true);
+                heldKeys.Add(vk);
+            }
+            else if (released(mask) && heldKeys.Remove(vk))
+            {
+                global::AnikiHelper.Services.Remote.RemoteInput.Key(vk, false);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XINPUT_GAMEPAD
+        {
+            public ushort wButtons;
+            public byte bLeftTrigger;
+            public byte bRightTrigger;
+            public short sThumbLX;
+            public short sThumbLY;
+            public short sThumbRX;
+            public short sThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XINPUT_STATE
+        {
+            public uint dwPacketNumber;
+            public XINPUT_GAMEPAD Gamepad;
+        }
+
+        [DllImport("xinput1_4.dll", EntryPoint = "#100")]
+        private static extern uint XInputGetStateEx(uint dwUserIndex, out XINPUT_STATE pState);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+        private static extern uint MoverTimeBeginPeriod(uint period);
+
+        [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+        private static extern uint MoverTimeEndPeriod(uint period);
+
+        private const uint MouseEventHorizontalWheel = 0x01000;
         private const uint InputMouse = 0;
         private const uint MouseEventMove = 0x0001;
         private const uint MouseEventLeftDown = 0x0002;

@@ -32,6 +32,8 @@ namespace AnikiHelper.Services.InGameOverlay
         private const string IconUniPlaySong = "\uE7F3";
         private const string IconTrophy = "\uE7C1";
         private const string IconKeyboard = "\uE765";
+        private const string IconMouse = "\uE962";
+        private const string IconDesktop = "\uE7F4";
 
         private enum OverlaySection
         {
@@ -117,6 +119,8 @@ namespace AnikiHelper.Services.InGameOverlay
         private Button musicButton;
         private Button achievementsSectionButton;
         private Button keyboardButton;
+        private Button controllerMouseButton;
+        private Button desktopButton;
         private AnikiVirtualKeyboardView virtualKeyboardView;
         private bool virtualKeyboardOpenedDirectly;
 
@@ -606,6 +610,8 @@ namespace AnikiHelper.Services.InGameOverlay
                 {
                     returnButton,
                     keyboardButton,
+                    controllerMouseButton,
+                    desktopButton,
                     achievementsSectionButton,
                     friendsButton,
                     musicButton,
@@ -621,6 +627,8 @@ namespace AnikiHelper.Services.InGameOverlay
                     friendsButton,
                     returnButton,
                     keyboardButton,
+                    controllerMouseButton,
+                    desktopButton,
                     achievementsSectionButton,
                     quitButton
                 };
@@ -655,6 +663,8 @@ namespace AnikiHelper.Services.InGameOverlay
             SetSectionButtonEnabled(uniPlaySongButton, service.IsUniPlaySongInstalled);
             SetSectionButtonEnabled(musicButton, true);
             SetSectionButtonEnabled(keyboardButton, true);
+            SetSectionButtonEnabled(controllerMouseButton, true);
+            SetSectionButtonEnabled(desktopButton, true);
             SetSectionButtonEnabled(achievementsSectionButton, isRunning && service.IsPlayniteAchievementsInstalled);
 
             if (quitButton != null)
@@ -1183,6 +1193,8 @@ namespace AnikiHelper.Services.InGameOverlay
 
             returnButton = CreateButton(IconHome, Loc("LOCInGameOverlayPlaynite", "Playnite"), service.ReturnToPlaynite);
             keyboardButton = CreateButton(IconKeyboard, Loc("LOCInGameOverlayVirtualKeyboard", "Virtual Keyboard"), ShowVirtualKeyboard);
+            controllerMouseButton = CreateButton(IconMouse, Loc("LOCInGameOverlayControllerMouse", "Controller Mouse"), service.ToggleControllerMouseFromOverlay);
+            desktopButton = CreateButton(IconDesktop, Loc("LOCInGameOverlayShowDesktop", "Show Desktop"), service.ShowDesktopFromOverlay);
             mediaSectionButton = CreateButton(IconMedia, Loc("LOCInGameOverlayLastCaptures", "Last Captures"), service.OpenLastCapturesWindow);
             audioSectionButton = CreateButton(IconAudio, Loc("LOCInGameOverlayAudio", "Audio Switcher"), service.OpenAudioSwitcherWindow);
             friendsButton = CreateButton(IconFriends, Loc("LOCInGameOverlayFriends", "Friends"), service.OpenFriendsWindow);
@@ -2471,6 +2483,8 @@ namespace AnikiHelper.Services.InGameOverlay
             UpdateButtonVisualState(uniPlaySongButton);
             UpdateButtonVisualState(musicButton);
             UpdateButtonVisualState(keyboardButton);
+            UpdateButtonVisualState(controllerMouseButton);
+            UpdateButtonVisualState(desktopButton);
             UpdateButtonVisualState(achievementsSectionButton);
             UpdateButtonVisualState(quitButton);
             UpdateButtonVisualState(cancelQuitButton);
@@ -6559,11 +6573,11 @@ namespace AnikiHelper.Services.InGameOverlay
 
             if (service.IsGameRunning)
             {
-                return new[] { returnButton, keyboardButton, achievementsSectionButton, friendsButton, musicButton, uniPlaySongButton, audioSectionButton, quitButton }
+                return new[] { returnButton, keyboardButton, controllerMouseButton, desktopButton, achievementsSectionButton, friendsButton, musicButton, uniPlaySongButton, audioSectionButton, quitButton }
                     .WhereButtonCanReceiveControllerFocus();
             }
 
-            return new[] { musicButton, uniPlaySongButton, audioSectionButton, friendsButton, keyboardButton }
+            return new[] { musicButton, uniPlaySongButton, audioSectionButton, friendsButton, returnButton, keyboardButton, controllerMouseButton, desktopButton }
                 .WhereButtonCanReceiveControllerFocus();
         }
 
